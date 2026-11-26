@@ -1,5 +1,6 @@
-import { noteLabel, type NotationMode } from "../music/notation";
-import { VOICINGS, FINGERINGS, TUNING, guitarVoicingKey } from "../music/guitar";
+import { uiText } from "../uiText";
+import { chordQualityLabel, noteLabel, type ChordLanguage, type NotationMode } from "../music/notation";
+import { VOICINGS, FINGERINGS, TUNING, TUNING_MIDI, guitarVoicingKey } from "../music/guitar";
 
 const COLORS: Record<number, string> = {
   1: "#5DDCF3",
@@ -13,15 +14,18 @@ export interface GuitarDiagramProps {
   type: string;
   notation?: NotationMode;
   guideMode?: boolean;
+  language?: ChordLanguage;
+  playingNote?: number | null;
 }
 
-export default function GuitarDiagram({ root, type, notation = "both", guideMode = false }: GuitarDiagramProps) {
+export default function GuitarDiagram({ root, type, notation = "both", guideMode = false, language = "es", playingNote }: GuitarDiagramProps) {
+  const t = uiText(language);
   const key = guitarVoicingKey(root, type);
   const pos = VOICINGS[key];
   const fingers = guideMode ? FINGERINGS[key] : undefined;
 
   if (!pos) {
-    return <p style={{ margin: "16px 0", color: "rgba(255,255,255,0.7)" }}>Sin digitación verificada.</p>;
+    return <p style={{ margin: "16px 0", color: "rgba(255,255,255,0.7)" }}>{t.noFingering}.</p>;
   }
 
   const startX = 35;
@@ -38,7 +42,7 @@ export default function GuitarDiagram({ root, type, notation = "both", guideMode
         width="220"
         style={{ display: "block", margin: "0 auto" }}
         role="img"
-        aria-label={`Guitarra ${root} ${type}`}
+        aria-label={`${t.guitar} ${root} ${chordQualityLabel(type, language, true)}`}
       >
         {/* Nut (cejuela) */}
         <line
@@ -105,6 +109,9 @@ export default function GuitarDiagram({ root, type, notation = "both", guideMode
             );
           }
 
+          const midi = TUNING_MIDI[i] + f;
+          const sounding = playingNote === midi;
+
           if (f === 0) {
             // Open string (○)
             return (
@@ -114,7 +121,8 @@ export default function GuitarDiagram({ root, type, notation = "both", guideMode
                 cy={20}
                 r={5.5}
                 fill="none"
-                stroke="#5ddcf3"
+                data-playing-midi={sounding ? midi : undefined}
+                stroke={sounding ? "var(--success)" : "#5ddcf3"}
                 strokeWidth={2}
               />
             );
@@ -131,7 +139,8 @@ export default function GuitarDiagram({ root, type, notation = "both", guideMode
                 cx={x}
                 cy={y}
                 r={10.5}
-                fill={color}
+                data-playing-midi={sounding ? midi : undefined}
+                fill={sounding ? "var(--success)" : color}
                 stroke="#0b1026"
                 strokeWidth={1.5}
               />
@@ -184,19 +193,19 @@ export default function GuitarDiagram({ root, type, notation = "both", guideMode
       >
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
           <span style={{ width: 8, height: 8, borderRadius: "50%", background: COLORS[1], display: "inline-block" }} />
-          1 índice
+          1 {t.index}
         </span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
           <span style={{ width: 8, height: 8, borderRadius: "50%", background: COLORS[2], display: "inline-block" }} />
-          2 medio
+          2 {t.middle}
         </span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
           <span style={{ width: 8, height: 8, borderRadius: "50%", background: COLORS[3], display: "inline-block" }} />
-          3 anular
+          3 {t.ring}
         </span>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
           <span style={{ width: 8, height: 8, borderRadius: "50%", background: COLORS[4], display: "inline-block" }} />
-          4 meñique
+          4 {t.pinky}
         </span>
       </div>}
     </div>

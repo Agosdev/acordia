@@ -1,9 +1,14 @@
-import { type Root, ROOTS, CHORD_TYPES } from "./chords";
+import { type Root, ROOTS, CHORD_TYPES, chordMidi } from "./chords";
+import { Note } from "tonal";
+import { VOICINGS, guitarVoicingKey, voicingPitches } from "./guitar";
+import type { Instrument } from "../audio/regions";
 
 export interface ParsedChord {
   root: Root;
   type: string;
   raw: string;
+  inversion?: number;
+  octaveShift?: number;
 }
 
 export interface ProgressionPreset {
@@ -57,7 +62,11 @@ export function parseChordToken(token: string): ParsedChord | null {
   if (!clean) return null;
 
   // Match root note: C, C#, Db, D, D#, Eb, etc.
-  const match = clean.match(/^([A-G][#b]?)(.*)$/i);
+  const register = clean.match(/@([+-]1)$/);
+  const chordText = register ? clean.slice(0, -register[0].length) : clean;
+  const [symbol, bass, ...extra] = chordText.split("/");
+  if (extra.length || bass === "") return null;
+  const match = symbol.match(/^([A-G][#b]?)(.*)$/i);
   if (!match) return null;
 
   let rootRaw = match[1].toUpperCase();
@@ -98,13 +107,21 @@ export function parseChordToken(token: string): ParsedChord | null {
     }
   }
 
-  return { root, type, raw: clean };
+  const chord: ParsedChord = { root, type, raw: clean };
+  if (register) chord.octaveShift = Number(register[1]);
+  if (bass) {
+    const chroma = Note.chroma(bass);
+    const inversion = chordMidi(root, type).findIndex((midi) => midi % 12 === chroma);
+    if (inversion < 0) return null;
+    chord.inversion = inversion;
+  }
+  return chord;
 }
 
 export function parseProgression(input: string): ParsedChord[] {
   if (!input.trim()) return [];
-  // Split by dashes, commas, pipes or whitespace
-  const tokens = input.split(/[-–—→,|/\s]+/).filter(Boolean);
+  // A spaced slash separates chords. An attached slash specifies the bass.
+  const tokens = input.split(/(?<!@)[-–—→,|\s]+|\/\s+/).filter(Boolean);
   const result: ParsedChord[] = [];
   for (const token of tokens) {
     const parsed = parseChordToken(token);
@@ -112,4 +129,88 @@ export function parseProgression(input: string): ParsedChord[] {
     result.push(parsed);
   }
   return result;
+}
+
+export function progressionVoicing(chord: ParsedChord, instrument: Instrument) {
+  const { root, type, inversion = 0, octaveShift = 0 } = chord;
+  const guitar = instrument === "guitar";
+  const frets = guitar && !inversion && !octaveShift ? VOICINGS[guitarVoicingKey(root, type)] : undefined;
+  const pitches = frets
+    ? voicingPitches(frets)
+    : chordMidi(root, type, (guitar ? 3 : 4) + octaveShift);
+  if (inversion > 0 && inversion < pitches.length) {
+    const upper = pitches.slice(inversion);
+    for (const pitch of pitches.slice(0, inversion)) {
+      let raised = pitch;
+      while (raised <= upper[upper.length - 1]) raised += 12;
+      upper.push(raised);
+    }
+    return { pitches: upper, frets };
+  }
+  return { pitches, frets };
+}
+
+export interface SavedProgression {
+  id: string;
+  name: string;
+  chords: ParsedChord[];
+}
+
+export const SAVED_PROGRESSION_KEY = "acordia-saved-progressions";
+export const BUILT_IN_PROGRESSIONS: readonly SavedProgression[] = [
+  ...PROGRESSION_PRESETS.map(({ id, name, chordStrings }) => ({
+    id, name, chords: parseProgression(chordStrings.join(" - ")),
+  })),
+];
+
+function validProgression(entry: SavedProgression): boolean {
+  return typeof entry?.id === "string" && typeof entry.name === "string" && Array.isArray(entry.chords)
+    && entry.chords.every((chord) => ROOTS.includes(chord?.root)
+      && CHORD_TYPES.some((type) => type === chord.type)
+      && (chord.inversion === undefined || (Number.isInteger(chord.inversion)
+        && chord.inversion >= 0 && chord.inversion < chordMidi(chord.root, chord.type).length))
+      && (chord.octaveShift === undefined || [-1, 0, 1].includes(chord.octaveShift)));
+}
+
+export function loadProgressionLibrary(): SavedProgression[] {
+  const saved = localStorage.getItem(SAVED_PROGRESSION_KEY);
+  const source = saved ?? localStorage.getItem("acordia-progressions");
+  let entries: SavedProgression[] = [];
+  if (source) {
+    try {
+      const parsed: unknown = JSON.parse(source);
+      if (Array.isArray(parsed)) entries = parsed.filter(validProgression);
+    } catch {
+      // The built-in catalog is always available.
+    }
+  }
+
+  const usedIds = new Set([...BUILT_IN_PROGRESSIONS, ...entries].map(({ id }) => id));
+  const owned = entries.flatMap((entry) => {
+    const preset = BUILT_IN_PROGRESSIONS.find(({ id }) => id === entry.id);
+    // Preserve an edited legacy text slot as a saved copy while retiring the default slot.
+    const legacyCustom = saved === null && entry.id === "custom";
+    if (!preset && !legacyCustom) return [entry];
+    if (saved !== null) return [];
+    const original = preset ?? { name: "Personalizada", chords: BUILT_IN_PROGRESSIONS[0].chords };
+    const names = legacyCustom ? [original.name, "Personalizada (escribir...)"] : [original.name];
+    if (names.includes(entry.name) && original.chords.map(progressionChordToken).join("|")
+      === entry.chords.map(progressionChordToken).join("|")) return [];
+    let id = `legacy-${entry.id}`;
+    while (usedIds.has(id)) id = `legacy-${id}`;
+    usedIds.add(id);
+    return [{ ...entry, id, name: names.includes(entry.name) ? `${original.name} · copia` : entry.name }];
+  });
+  return [...BUILT_IN_PROGRESSIONS, ...owned];
+}
+
+export function progressionChordToken(chord: ParsedChord) {
+  const shift = chord.octaveShift;
+  return progressionChordSymbol(chord) + (shift ? `@${shift > 0 ? "+" : ""}${shift}` : "");
+}
+
+export function progressionChordSymbol(chord: ParsedChord) {
+  const suffix = chord.type === "major" ? "" : chord.type === "minor" ? "m" : chord.type;
+  const bass = chord.inversion ? chordMidi(chord.root, chord.type)[chord.inversion] : undefined;
+  return chord.root + suffix + (bass === undefined ? "" : "/" + ROOTS[bass % 12]);
 }

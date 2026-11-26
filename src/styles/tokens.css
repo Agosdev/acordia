@@ -67,17 +67,19 @@ body::after {
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass, .glass-card {
-    background: linear-gradient(135deg, rgba(235, 243, 255, 0.10), rgba(164, 190, 240, 0.035) 55%, rgba(215, 229, 255, 0.06));
+    background: linear-gradient(135deg, rgba(235, 243, 255, 0.282), rgba(164, 191, 240, 0.12) 55%, rgba(215, 229, 255, 0.06));
     backdrop-filter: blur(5px) saturate(115%);
     -webkit-backdrop-filter: blur(5px) saturate(115%);
   }
   .glass-card { background: var(--surface-card); }
 }
 
+.header-preferences { display: flex; flex-wrap: wrap; gap: 12px; }
+
 .preference {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
   color: var(--text-muted);
   font-size: 12px;
 }
@@ -184,15 +186,215 @@ select, input[type="text"] { max-width: 100%; }
 button, select, input[type="text"] {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
-:where(button, select, input):focus-visible {
+:where(button, select, input, summary):focus-visible {
   outline: 2px solid #c0ceff;
   outline-offset: 3px;
 }
 @media (max-width: 480px) {
   header > div:last-child { width: 100%; gap: 12px !important; }
-  .preference { flex: 1; flex-direction: column; align-items: stretch; gap: 6px; }
+  .header-preferences { flex: 1 1 210px; }
+  .preference { flex: 1; flex-direction: column; align-items: stretch; gap: 5px; }
   nav > button { flex: 1; padding-inline: 10px !important; }
 }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
 }
+
+.progression-panel {
+  display: grid;
+  gap: 16px;
+  padding: 18px 20px;
+  min-width: 0;
+}
+
+.progression-row, .progression-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.progression-field {
+  min-width: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.progression-field input[type="number"] {
+  width: 5.5rem;
+  font: inherit;
+  color: var(--text-main);
+  background: #0f152d;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+}
+
+.progression-count {
+  font: 12px monospace;
+  color: var(--text-dim);
+}
+
+.progression-sequence {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px;
+}
+
+.progression-sequence button {
+  flex: 0 0 auto;
+  border-radius: 20px;
+}
+
+.progression-sequence button[aria-current="step"] {
+  border-color: var(--success);
+  background: #174536;
+  box-shadow: inset 0 0 0 1px var(--success);
+}
+
+.progression-transport {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+
+.playing-pitch {
+  color: var(--success);
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.editor-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.editor-history { display: none; }
+
+@media (pointer: coarse), (hover: none) {
+  .editor-history {
+    position: relative;
+    display: block;
+    z-index: 4;
+  }
+
+  .editor-history summary {
+    display: grid;
+    place-items: center;
+    min-width: 44px;
+    min-height: 44px;
+    font-size: 20px;
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    list-style: none;
+  }
+
+  .editor-history summary::-webkit-details-marker { display: none; }
+  .editor-history > div {
+    position: absolute;
+    inset-inline-end: 0;
+    margin-top: 6px;
+    min-width: max-content;
+    display: grid;
+    padding: 4px;
+    border-radius: var(--radius-sm);
+    background: #172139;
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-glass);
+  }
+  .editor-history button { min-height: 44px; }
+}
+
+.progression-picker {
+  position: relative;
+  width: min(100%, 22rem);
+  min-width: 0;
+}
+
+.progression-panel:has(.progression-picker-popup) { z-index: 3; }
+
+.progression-picker-trigger {
+  width: 100%;
+  min-height: 44px;
+  justify-content: space-between;
+  text-align: start;
+}
+
+.progression-picker small {
+  display: block;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.progression-picker-trigger > span:first-child,
+.progression-picker [role="option"] > span:first-child { overflow-wrap: anywhere; }
+
+.progression-picker-popup {
+  position: absolute;
+  z-index: 1;
+  inset: calc(100% + 6px) 0 auto;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: #172139;
+  box-shadow: var(--shadow-glass);
+}
+
+.progression-picker-search {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 0 5px;
+  color: var(--text-muted);
+}
+
+.progression-picker-search > svg { flex: 0 0 auto; }
+.progression-picker-search > input { flex: 1; min-width: 0; font-size: 16px; }
+.progression-picker-search > button { min-width: 40px; min-height: 40px; padding: 0; font-size: 18px; }
+.progression-picker [role="listbox"] {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(15rem, 42dvh);
+}
+
+.progression-picker [role="option"] {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  min-height: 34px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.progression-picker [role="option"][aria-selected="true"] { color: #c8d5ff; }
+.progression-picker [role="option"]:is([data-active], :hover) { background: var(--surface-active); }
+.progression-picker-empty { margin: 10px 7px; font-size: 13px; color: var(--text-muted); }
+
+.progression-sequence button { min-height: 44px; }
+.transport-button {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: var(--transport-color);
+  border-color: color-mix(in srgb, var(--transport-color) 38%, transparent);
+  background: color-mix(in srgb, var(--transport-color) 13%, #131c31);
+  flex: 0 0 auto;
+}
+
+.transport-button:hover:not(:disabled) {
+  border-color: var(--transport-color);
+  background: color-mix(in srgb, var(--transport-color) 22%, #131c31);
+}
+
+.transport-play { --transport-color: #7ee5a0; }
+.transport-pause { --transport-color: #ffd388; }
+.transport-stop { --transport-color: #ffa0a8; }

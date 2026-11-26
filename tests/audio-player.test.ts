@@ -165,3 +165,17 @@ describe("audio player", () => {
     expect(getActiveVoices().length).toBe(0);
   });
 });
+
+it("does not start an individual chord if stop interrupts sample loading", async () => {
+  clearAudioCache();
+  const context = createMockAudioContext();
+  setContext(context);
+  let finish!: (response: Response) => void;
+  globalThis.fetch = vi.fn().mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  const pending = playMidi([60], "piano");
+  stop();
+  finish(new Response(new ArrayBuffer(16)));
+  await pending;
+  expect(context.createBufferSource).not.toHaveBeenCalled();
+  expect(getActiveVoices()).toHaveLength(0);
+});

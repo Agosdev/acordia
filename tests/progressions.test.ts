@@ -3,6 +3,8 @@ import {
   parseChordToken,
   parseProgression,
   PROGRESSION_PRESETS,
+  progressionChordToken,
+  progressionVoicing,
 } from "../src/music/progressions";
 
 describe("progression parsing and presets", () => {
@@ -64,5 +66,39 @@ describe("progression parsing and presets", () => {
         expect(chord.type).toBeDefined();
       }
     }
+  });
+});
+
+it("recognizes slash inversions without confusing note names, bass octaves or guitar strings", () => {
+  const [inversion, seventh] = parseProgression("C/E → B7");
+  expect(progressionVoicing(inversion, "piano").pitches).toEqual([64, 67, 72]);
+  expect(progressionVoicing({ ...inversion, octaveShift: -1 }, "piano").pitches).toEqual([52, 55, 60]);
+  expect(progressionVoicing(inversion, "guitar").pitches).toEqual([52, 55, 60]);
+  expect(progressionVoicing(seventh, "piano").pitches).toEqual([71, 75, 78, 81]);
+  expect(progressionVoicing(seventh, "guitar").pitches).toEqual([47, 51, 57, 59, 66]);
+  expect(parseChordToken("C/F")).toBeNull();
+  const low = progressionChordToken({ ...inversion, octaveShift: -1 });
+  expect(parseProgression(`${low} → B7`).map(({ octaveShift }) => octaveShift)).toEqual([-1, undefined]);
+});
+
+describe("protected templates and saved progression migration", () => {
+  it("restores original templates while retaining legacy user work as saved entries", async () => {
+    const { loadProgressionLibrary, SAVED_PROGRESSION_KEY } = await import("../src/music/progressions");
+    localStorage.clear();
+    const personal = { id: "personal", name: "Ensayo", chords: parseProgression("C/E@-1 → G7") };
+    localStorage.setItem("acordia-progressions", JSON.stringify([
+      { id: "rock", name: "Rock", chords: parseProgression("Em → C") },
+      { id: "custom", name: "Personalizada (escribir...)", chords: parseProgression("Am → F") },
+      personal,
+    ]));
+    const library = loadProgressionLibrary();
+    expect(library.slice(0, 6).map(({ id }) => id)).toEqual(PROGRESSION_PRESETS.map(({ id }) => id));
+    expect(library[0].chords.map(({ raw }) => raw)).toEqual(["Em", "Am", "B7", "Em"]);
+    expect(library.find(({ id }) => id === "legacy-rock")?.chords.map(({ raw }) => raw)).toEqual(["Em", "C"]);
+    expect(library.find(({ id }) => id === "legacy-custom")?.chords.map(({ raw }) => raw)).toEqual(["Am", "F"]);
+    expect(library.find(({ id }) => id === "personal")).toEqual(personal);
+    localStorage.setItem(SAVED_PROGRESSION_KEY, JSON.stringify([personal]));
+    expect(loadProgressionLibrary().slice(6)).toEqual([personal]);
+    localStorage.clear();
   });
 });

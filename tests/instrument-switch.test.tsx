@@ -41,7 +41,7 @@ describe("instrument switching & UI audio interaction", () => {
     const buttons = Array.from(container.querySelectorAll("button"));
     const pianoBtn = buttons.find((b) => b.textContent === "Piano");
     const guitarBtn = buttons.find((b) => b.textContent === "Guitarra");
-    const playBtn = buttons.find((b) => b.textContent === "Play");
+    const playBtn = buttons.find((b) => b.getAttribute("aria-label") === "Reproducir acorde");
 
     expect(pianoBtn?.getAttribute("aria-pressed")).toBe("true");
     expect(guitarBtn?.getAttribute("aria-pressed")).toBe("false");
@@ -61,7 +61,7 @@ describe("instrument switching & UI audio interaction", () => {
 
     const buttons = Array.from(container.querySelectorAll("button"));
     const guitarBtn = buttons.find((b) => b.textContent === "Guitarra");
-    const playBtn = buttons.find((b) => b.textContent === "Play");
+    const playBtn = buttons.find((b) => b.getAttribute("aria-label") === "Reproducir acorde");
 
     await act(async () => {
       guitarBtn?.click();
@@ -86,7 +86,7 @@ describe("instrument switching & UI audio interaction", () => {
     await renderApp();
 
     const buttons = Array.from(container.querySelectorAll("button"));
-    const stopBtn = buttons.find((b) => b.textContent === "Stop");
+    const stopBtn = buttons.find((b) => b.getAttribute("aria-label") === "Detener acorde");
 
     await act(async () => {
       stopBtn?.click();
@@ -103,7 +103,7 @@ describe("instrument switching & UI audio interaction", () => {
     await renderApp();
 
     const buttons = Array.from(container.querySelectorAll("button"));
-    const playBtn = buttons.find((b) => b.textContent === "Play");
+    const playBtn = buttons.find((b) => b.getAttribute("aria-label") === "Reproducir acorde");
 
     await act(async () => {
       playBtn?.click();
@@ -111,6 +111,6 @@ describe("instrument switching & UI audio interaction", () => {
 
     const alert = container.querySelector('[role="alert"]');
     expect(alert).not.toBeNull();
-    expect(alert?.textContent).toContain("Error HTTP 404 al cargar muestra");
+    expect(alert?.textContent).toContain("No se pudo reproducir el audio.");
   });
 });

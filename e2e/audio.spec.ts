@@ -24,7 +24,7 @@ test.describe("Real acoustic audio integration", () => {
     // Verify no audio samples loaded before interaction
     expect(requestedWavs.length).toBe(0);
 
-    const playBtn = page.getByRole("button", { name: "Play" });
+    const playBtn = page.getByRole("button", { name: "Reproducir acorde", exact: true });
     const pianoBtn = page.getByRole("button", { name: "Piano" });
     await expect(pianoBtn).toHaveAttribute("aria-pressed", "true");
 
@@ -38,7 +38,7 @@ test.describe("Real acoustic audio integration", () => {
     expect(requestedWavs.some((u) => u.includes("/audio/guitar/"))).toBe(false);
 
     // 2. Stop playback
-    const stopBtn = page.getByRole("button", { name: "Stop" });
+    const stopBtn = page.getByRole("button", { name: "Detener acorde", exact: true });
     await stopBtn.click();
 
     // 3. Switch to Guitar

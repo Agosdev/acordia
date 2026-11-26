@@ -1,53 +1,215 @@
-import { test, expect } from '@playwright/test';
+import { devices, test, expect, type Page } from "@playwright/test";
 
-test('progression navigation, exact B7, preferences and responsive instruments', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Practicar Progresiones' }).click();
-  await page.getByLabel('Progresión', { exact: true }).selectOption('custom');
-  await page.getByLabel('Progresión personalizada').fill('Em → Am → B7 → Em');
-  await expect(page.getByRole('heading', { level: 2 })).toHaveText('E (Mi) menor');
-  await page.getByRole('button', { name: 'Siguiente' }).click();
-  await expect(page.getByRole('heading', { level: 2 })).toHaveText('A (La) menor');
-  await page.getByRole('button', { name: 'Siguiente' }).click();
-  await expect(page.getByRole('heading', { level: 2 })).toHaveText('B (Si) séptima dominante');
-  await page.getByRole('button', { name: 'Guitarra', exact: true }).click();
-  await expect(page.getByRole('img', { name: 'Guitarra B 7' })).toBeVisible();
-  const guide = page.getByRole('button', { name: 'Modo guía: Dedos activos' });
-  await expect(guide).toHaveAttribute('aria-pressed', 'true');
+async function selectProgression(page: Page, name: RegExp) {
+  await page.getByRole("button", { name: /^Progresión:/ }).click();
+  await page.getByRole("listbox").getByRole("option", { name }).click();
+}
+
+test("selects chords directly, updates both instruments and keeps one position indicator", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "ACORDES", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "PROGRESIONES", exact: true }).click();
+  await page.getByRole("button", { name: /^3\. B/ }).click();
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText("B (Si) séptima dominante");
+  await expect(page.getByTestId("progression-count")).toHaveText("Progresión: Acorde 3 de 4");
+  await expect(page.getByText("ACORDE SELECCIONADO", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("Acorde 3 de 4", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Anterior|Siguiente|Mover antes|Mover después/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^3\. B/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("img", { name: "Piano" })).toBeVisible();
+  await page.getByRole("button", { name: "Guitarra", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Guitarra B 7" })).toBeVisible();
+  const guide = page.getByRole("button", { name: "Modo guía: Dedos activos" });
+  await expect(guide).toHaveAttribute("aria-pressed", "true");
   await guide.click();
-  await expect(page.getByRole('img').locator('text').filter({ hasText: /^[1-4]$/ })).toHaveCount(0);
-  await page.getByRole('button', { name: 'Piano', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Modo simple: Dedos ocultos' })).toHaveAttribute('aria-pressed', 'false');
-  await page.getByRole('button', { name: 'Modo simple: Dedos ocultos' }).click();
-  await page.getByRole('button', { name: 'Guitarra', exact: true }).click();
-  await expect(page.getByRole('img').locator('text').filter({ hasText: /^[1-4]$/ })).toHaveCount(4);
-  await expect(page.getByLabel('Idioma', { exact: true }).locator('option')).toHaveText(['Español', 'Inglés']);
-  await expect(page.getByText('Laboratorio pedagógico de acordes')).toHaveCount(0);
-  await expect(page.getByLabel('Progresión', { exact: true }).locator('option')).not.toContainText(['Bad Things']);
+  await expect(page.getByRole("img").locator("text").filter({ hasText: /^[1-4]$/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "Piano", exact: true }).click();
+  await page.getByRole("button", { name: "Modo simple: Dedos ocultos" }).click();
+  await page.getByRole("button", { name: "Guitarra", exact: true }).click();
+  await expect(page.getByRole("img").locator("text").filter({ hasText: /^[1-4]$/ })).toHaveCount(4);
 
+  const play = page.getByRole("button", { name: "Reproducir acorde", exact: true });
+  await expect(play).toHaveText("");
+  await expect(play.locator("svg path")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Detener acorde" }).locator("svg rect")).toHaveCount(1);
   await Promise.all([
-    page.waitForResponse(r => r.url().includes('/audio/guitar/') && r.status() === 200),
-    page.getByRole('button', { name: 'Play', exact: true }).click(),
+    page.waitForResponse((response) => response.url().includes("/audio/guitar/") && response.status() === 200),
+    play.click(),
   ]);
-  await expect(page.getByRole('alert')).toHaveCount(0);
-  for (const width of [390, 1280]) {
-    await page.setViewportSize({ width, height: 900 });
-    for (const instrument of ['Guitarra', 'Piano']) {
-      await page.getByRole('button', { name: instrument, exact: true }).click();
-      const svg = page.getByRole('img');
-      const box = await svg.boundingBox();
-      expect(box).not.toBeNull();
-      expect(Math.abs(box!.x + box!.width / 2 - width / 2)).toBeLessThan(2);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await page.screenshot({ path: `test-results/acordia-${instrument}-${width}.png`, fullPage: true });
-    }
-  }
-  await page.getByRole('button', { name: 'Anterior' }).click();
-  await expect(page.getByRole('heading', { level: 2 })).toHaveText('A (La) menor');
-  await page.getByLabel('Notación', { exact: true }).selectOption('latin');
-  await page.getByLabel('Idioma').selectOption('en');
-  await expect(page.getByRole('heading', { level: 2 })).toHaveText('La minor');
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: /^2\. A/ }).click();
+  await page.getByLabel("Notación", { exact: true }).selectOption("latin");
+  await page.getByLabel("Idioma", { exact: true }).selectOption("en");
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText("La minor");
+  await expect(page.getByRole("button", { name: "CHORDS", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "PROGRESSIONS", exact: true })).toBeVisible();
+  await expect(page.getByTestId("progression-count")).toHaveText("Progression: Chord 2 of 4");
+  await expect(page.getByText("SELECTED CHORD", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Play progression", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: /^Progression:/ }).click();
+  await expect(page.getByRole("combobox", { name: "Search progressions..." })).toBeFocused();
+  await expect(page.getByRole("listbox").getByRole("option", { name: /^Ballad/ })).toBeVisible();
   await page.reload();
-  await expect(page.getByLabel('Notación', { exact: true })).toHaveValue('latin');
-  await expect(page.getByLabel('Idioma')).toHaveValue('en');
+  await expect(page.getByLabel("Notation", { exact: true })).toHaveValue("latin");
+  await expect(page.getByLabel("Language", { exact: true })).toHaveValue("en");
 });
+
+test("filters inside one accessible picker and protects the built-in options", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "PROGRESIONES", exact: true }).click();
+  const trigger = page.getByRole("button", { name: /^Progresión:/ });
+  await expect(trigger).toHaveCount(1);
+  await expect(page.getByRole("combobox", { name: "Buscar progresión..." })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Eliminar progresión" })).toHaveCount(0);
+  await trigger.focus();
+  await page.keyboard.press("ArrowDown");
+  const search = page.getByRole("combobox", { name: "Buscar progresión..." });
+  await expect(search).toBeFocused();
+  await expect(page.getByRole("listbox").getByRole("option", { name: /Personalizada|Custom/ })).toHaveCount(0);
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(6);
+  await expect(page.getByRole("listbox").getByRole("option", { name: /^Rock/ })).toHaveAttribute("aria-selected", "true");
+  await search.fill("ANDALÚZA");
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(1);
+  await expect(search).toHaveAttribute("aria-activedescendant", /andalusian$/);
+  await search.press("Escape");
+  await expect(trigger).toBeFocused();
+  await trigger.click();
+  await search.fill("sin coincidencias");
+  await expect(page.getByRole("status")).toHaveText("No se encontraron progresiones");
+  await page.getByRole("button", { name: "Limpiar búsqueda" }).click();
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(6);
+  await search.fill("CADENCIA");
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(2);
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAccessibleName(/Flamenco/);
+  await trigger.click();
+  await search.press("Tab");
+  await expect(search).toHaveCount(0);
+  await selectProgression(page, /^Pop/);
+  await page.getByRole("button", { name: /^3\. A/ }).click();
+  await page.getByLabel("Tónica").selectOption("E");
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText("E (Mi) menor");
+  await expect(page.getByRole("button", { name: "Eliminar progresión" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Guardar progresión" }).click();
+  await expect(trigger).toHaveAccessibleName(/Pop · copia/);
+  await expect(page.getByRole("button", { name: "Eliminar progresión" })).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "PROGRESIONES", exact: true }).click();
+  await page.getByRole("button", { name: /^3\. E/ }).click();
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText("E (Mi) menor");
+  await selectProgression(page, /^Pop C/);
+  await page.getByRole("button", { name: /^3\. A/ }).click();
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText("A (La) menor");
+  await expect(page.getByRole("button", { name: "Eliminar progresión" })).toHaveCount(0);
+});
+
+test.describe("Android touch viewport in Chrome", () => {
+  const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = devices["Pixel 7"];
+  test.use({ viewport, userAgent, deviceScaleFactor, isMobile, hasTouch });
+
+  test("creates, explicitly saves, restores and deletes a personal progression", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "PROGRESIONES", exact: true }).tap();
+    await page.getByRole("button", { name: "Nueva progresión" }).tap();
+    await expect(page.getByTestId("progression-count")).toHaveText("Progresión: Acorde 0 de 0");
+    await expect(page.getByRole("button", { name: "Guardar progresión" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Eliminar progresión" })).toHaveCount(0);
+    await page.getByLabel("Nombre", { exact: true }).fill("Ensáyo");
+    await page.getByRole("button", { name: "Agregar acorde" }).tap();
+    await page.getByLabel("Inversión").selectOption("1");
+    await page.getByLabel("Registro").selectOption("-1");
+    await page.getByRole("button", { name: "Agregar acorde" }).tap();
+    await page.getByLabel("Tónica").selectOption("B");
+    await page.getByLabel("Especie").selectOption("7");
+    await page.getByLabel("Posición del acorde").selectOption("0");
+    await expect(page.getByTestId("progression-count")).toHaveText("Progresión: Acorde 1 de 2");
+    await page.getByRole("button", { name: "Eliminar acorde" }).tap();
+    await expect(page.getByRole("heading", { level: 2 })).toHaveText("C (Do) mayor / E (Mi)");
+    await page.getByLabel("BPM", { exact: true }).fill("120");
+    await page.getByLabel("Modo", { exact: true }).selectOption("arpeggio");
+    await page.getByRole("button", { name: "Guardar progresión" }).tap();
+    await page.getByLabel("Nombre", { exact: true }).fill("Cambio temporal");
+    await page.reload();
+    await page.getByRole("button", { name: "PROGRESIONES", exact: true }).tap();
+    await expect(page.getByLabel("Nombre", { exact: true })).toHaveValue("Ensáyo");
+    await expect(page.getByLabel("Inversión")).toHaveValue("1");
+    await expect(page.getByLabel("Registro")).toHaveValue("-1");
+    await expect(page.getByLabel("Modo", { exact: true })).toHaveValue("arpeggio");
+    await expect(page.getByLabel("BPM", { exact: true })).toHaveValue("120");
+    await expect(page.getByLabel("Repetir progresión")).not.toBeChecked();
+    await page.getByRole("button", { name: "Reproducir progresión" }).tap();
+    await expect(page.getByRole("img").locator('[data-playing-midi="52"]')).toBeVisible();
+    const pause = page.getByRole("button", { name: "Pausar", exact: true });
+    await expect(pause).toHaveText("");
+    await pause.tap();
+    await expect(page.locator("[data-playing-midi]")).toHaveCount(0);
+    await page.getByRole("button", { name: "Reanudar" }).tap();
+    await expect(page.getByRole("img").locator("[data-playing-midi]")).toBeVisible();
+    await page.getByRole("button", { name: "Detener progresión" }).tap();
+    await expect(page.locator("[data-playing-midi]")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^1\. C/ })).toHaveAttribute("aria-pressed", "true");
+
+    await page.getByRole("button", { name: /^Progresión:/ }).tap();
+    await page.getByRole("combobox", { name: "Buscar progresión..." }).fill("ENSAYO");
+    await expect(page.getByRole("listbox").getByRole("option", { name: "Ensáyo" })).toHaveCount(1);
+    await page.getByRole("listbox").getByRole("option", { name: "Ensáyo" }).tap();
+    const remove = page.getByRole("button", { name: "Eliminar progresión" });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await remove.tap();
+    await expect(remove).toBeVisible();
+    page.once("dialog", (dialog) => dialog.accept());
+    await remove.tap();
+    await expect(remove).toHaveCount(0);
+    await page.getByRole("button", { name: /^Progresión:/ }).tap();
+    await expect(page.getByRole("listbox").getByRole("option", { name: "Ensáyo" })).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+  });
+
+  test("plays sequential guitar chords and switches safely to a different progression", async ({ page }) => {
+    await page.goto("/");
+    await page.getByRole("button", { name: "Guitarra", exact: true }).tap();
+    await page.getByRole("button", { name: "PROGRESIONES", exact: true }).tap();
+    await page.getByLabel("BPM", { exact: true }).fill("240");
+    await page.getByRole("button", { name: "Reproducir progresión" }).tap();
+    await expect(page.getByRole("button", { name: /^1\. E/ })).toHaveAttribute("aria-current", "step");
+    await expect(page.getByRole("button", { name: /^2\. A/ })).toHaveAttribute("aria-current", "step");
+    await expect(page.getByRole("img", { name: "Guitarra A menor" })).toBeVisible();
+    await page.getByLabel("BPM", { exact: true }).fill("180");
+    await selectProgression(page, /^Pop/);
+    await expect(page.locator('[aria-current="step"]')).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Detener progresión" })).toBeDisabled();
+    await expect(page.getByLabel("BPM", { exact: true })).toHaveValue("180");
+    await page.getByLabel("Modo", { exact: true }).selectOption("arpeggio");
+    await page.getByRole("button", { name: "Reproducir progresión" }).tap();
+    await expect(page.getByRole("img").locator('[data-playing-midi="48"]')).toBeVisible();
+    await page.getByRole("button", { name: "Detener progresión" }).tap();
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+});
+
+for (const [label, viewport] of Object.entries({ desktop: { width: 1280, height: 900 }, mobile: { width: 390, height: 844 } })) {
+  test(`captures both tabs at ${label} width`, async ({ browser }) => {
+    const context = await browser.newContext({
+      viewport, ...(label === "mobile" ? { isMobile: true, hasTouch: true, userAgent: devices["Pixel 7"].userAgent } : {}),
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto("/");
+      await expect(page.getByText("ACORDE SELECCIONADO", { exact: true })).toBeVisible();
+      await page.screenshot({ path: `test-results/final/acordes-${label}.png`, fullPage: true });
+      await page.getByRole("button", { name: "PROGRESIONES", exact: true }).click();
+      await page.getByRole("button", { name: /^3\. B/ }).click();
+      await page.getByRole("button", { name: "Guitarra", exact: true }).click();
+      await expect(page.getByTestId("progression-count")).toHaveText("Progresión: Acorde 3 de 4");
+      await page.screenshot({ path: `test-results/final/progresiones-${label}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+      const bounds = await page.getByRole("img").boundingBox();
+      expect(Math.abs(bounds!.x + bounds!.width / 2 - viewport.width / 2)).toBeLessThan(2);
+    } finally {
+      await context.close();
+    }
+  });
+}

@@ -12,13 +12,15 @@ export interface ActiveVoice {
   source: AudioBufferSourceNode;
   gain: GainNode;
   startTime: number;
+  endTime?: number;
 }
 
 let ctx: AudioContext | null = null;
 let activeVoices: ActiveVoice[] = [];
+let playRequest = 0;
 const MAX_POLYPHONY = 32;
 
-export function getContext(): AudioContext {
+export function getContext(resume = true): AudioContext {
   if (!ctx) {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) {
@@ -26,7 +28,7 @@ export function getContext(): AudioContext {
     }
     ctx = new AudioCtx();
   }
-  if (ctx.state === "suspended") {
+  if (resume && ctx.state === "suspended") {
     ctx.resume().catch((err) => console.warn("AudioContext resume failed:", err));
   }
   return ctx;
@@ -41,15 +43,20 @@ export function getActiveVoices(): readonly ActiveVoice[] {
   return activeVoices;
 }
 
-export function stop(): void {
+export function stop(fadeTime = 0.04): void {
+  playRequest++;
   if (!activeVoices.length) return;
 
   const currentCtx = ctx;
   const now = currentCtx ? currentCtx.currentTime : 0;
-  const fadeTime = 0.04; // 40ms smooth fade to avoid clicks
 
   for (const voice of activeVoices) {
     try {
+      if (voice.startTime > now) {
+        voice.source.stop(now);
+        continue;
+      }
+      if (voice.endTime !== undefined && voice.endTime <= now + fadeTime) continue;
       voice.gain.gain.cancelScheduledValues(now);
       voice.gain.gain.setValueAtTime(voice.gain.gain.value, now);
       voice.gain.gain.linearRampToValueAtTime(0.0001, now + fadeTime);
@@ -78,77 +85,110 @@ function enforcePolyphony(limit: number): void {
   }
 }
 
+type Sample = Awaited<ReturnType<typeof loadSampleForMidi>>;
+
+export function prepareMidi(notes: number[], instrument: Instrument, context: AudioContext) {
+  return Promise.all(notes.map((midi) => loadSampleForMidi(midi, instrument, context)));
+}
+
+export function scheduleSamples(
+  context: AudioContext,
+  samples: Sample[],
+  instrument: Instrument,
+  start: number,
+  options: PlaybackOptions = {},
+  transportEnd?: number,
+  offset = 0,
+) {
+  const strum = options.strum ?? instrument === "guitar";
+  const delay = options.strumDelay ?? (instrument === "guitar" ? 0.03 : 0);
+  const release = instrument === "guitar" ? GUITAR_RELEASE : PIANO_RELEASE;
+  const volume = options.volume ?? 0.35;
+  const level = Math.min(volume, (volume * 1.5) / Math.sqrt(samples.length));
+
+  const voices = samples.map(({ buffer, playbackRate }, index) => {
+    const sampleOffset = offset * playbackRate;
+    if (sampleOffset > 0 && sampleOffset >= buffer.duration) return undefined;
+    enforcePolyphony(MAX_POLYPHONY - 1);
+    const source = context.createBufferSource();
+    const gain = context.createGain();
+    const startTime = start + (strum ? index * delay : 0);
+    source.buffer = buffer;
+    source.playbackRate.value = playbackRate;
+    gain.gain.setValueAtTime(0.0001, startTime);
+    const attackEnd = transportEnd === undefined
+      ? startTime + 0.005
+      : Math.min(startTime + 0.005, (startTime + transportEnd) / 2);
+    gain.gain.linearRampToValueAtTime(level, attackEnd);
+    source.connect(gain);
+    gain.connect(context.destination);
+
+    const voice: ActiveVoice = { source, gain, startTime };
+    source.onended = () => {
+      source.disconnect();
+      gain.disconnect();
+      activeVoices = activeVoices.filter((active) => active !== voice);
+    };
+    activeVoices.push(voice);
+    if (sampleOffset > 0) source.start(startTime, sampleOffset);
+    else source.start(startTime);
+    if (options.duration && options.duration > 0) {
+      const end = startTime + options.duration;
+      gain.gain.setValueAtTime(level, end);
+      gain.gain.exponentialRampToValueAtTime(0.0001, end + release);
+      source.stop(end + release);
+    }
+    return voice;
+  }).filter((voice) => voice !== undefined);
+
+  let previousEnd = Infinity;
+  function endAt(time: number) {
+    for (const voice of voices) {
+      const { gain, source, startTime } = voice;
+      const fade = Math.max(Math.min(startTime + 0.005, (startTime + time) / 2), time - 0.015);
+      const now = context.currentTime;
+      if (previousEnd <= now) continue;
+      const cancelFrom = Math.min(fade, previousEnd - 0.015);
+      if (cancelFrom < now) {
+        gain.gain.cancelAndHoldAtTime(now);
+        gain.gain.setValueAtTime(level, Math.min(fade, now + 0.005));
+      } else {
+        gain.gain.cancelScheduledValues(cancelFrom);
+        gain.gain.setValueAtTime(level, fade);
+      }
+      gain.gain.linearRampToValueAtTime(0.0001, time);
+      source.stop(time);
+      voice.endTime = time;
+    }
+    previousEnd = time;
+  }
+
+  if (transportEnd !== undefined) endAt(transportEnd);
+  return {
+    endAt,
+    cancel() {
+      for (const { source } of voices) source.stop(context.currentTime);
+      activeVoices = activeVoices.filter((voice) => !voices.includes(voice));
+    },
+  };
+}
+
 export async function playMidi(
   notes: number[],
   instrument: Instrument = "piano",
-  options: PlaybackOptions = {}
+  options: PlaybackOptions = {},
 ): Promise<void> {
-  if (!notes || notes.length === 0) return;
-
+  if (!notes.length) return;
   stop();
-
-  const c = getContext();
-  const now = c.currentTime;
-
-  // Natural strum parameters
-  const isGuitar = instrument === "guitar";
-  const shouldStrum = options.strum ?? isGuitar;
-  const strumDelay = options.strumDelay ?? (isGuitar ? 0.03 : 0);
-  const releaseTime = isGuitar ? GUITAR_RELEASE : PIANO_RELEASE;
-  const baseVolume = options.volume ?? 0.35;
-  // Scaled per-note gain to prevent clipping when summing multiple voices
-  const perNoteGain = Math.min(baseVolume, (baseVolume * 1.5) / Math.sqrt(notes.length));
-
+  const request = playRequest;
+  const context = getContext();
   try {
-    // 1. Load required sample buffers lazily for each note in parallel
-    const sampleData = await Promise.all(
-      notes.map((midi) => loadSampleForMidi(midi, instrument, c))
-    );
-
-    // 2. Schedule and play each note with AudioBufferSourceNode
-    sampleData.forEach(({ buffer, playbackRate }, index) => {
-      enforcePolyphony(MAX_POLYPHONY - 1);
-
-      const source = c.createBufferSource();
-      source.buffer = buffer;
-      source.playbackRate.value = playbackRate;
-
-      const gainNode = c.createGain();
-      const noteStartTime = now + (shouldStrum ? index * strumDelay : 0);
-
-      // Natural ADSR curve
-      gainNode.gain.setValueAtTime(0.0001, noteStartTime);
-      gainNode.gain.linearRampToValueAtTime(perNoteGain, noteStartTime + 0.005);
-
-      // Connect source -> gain -> destination
-      source.connect(gainNode);
-      gainNode.connect(c.destination);
-
-      source.start(noteStartTime);
-
-      // If duration is specified, apply envelope release fade
-      if (options.duration && options.duration > 0) {
-        const noteEndTime = noteStartTime + options.duration;
-        gainNode.gain.setValueAtTime(perNoteGain, noteEndTime);
-        gainNode.gain.exponentialRampToValueAtTime(0.0001, noteEndTime + releaseTime);
-        source.stop(noteEndTime + releaseTime);
-      }
-
-      const voice: ActiveVoice = { source, gain: gainNode, startTime: noteStartTime };
-      activeVoices.push(voice);
-
-      source.onended = () => {
-        try {
-          source.disconnect();
-          gainNode.disconnect();
-        } catch {
-          // ignore disconnect errors
-        }
-        activeVoices = activeVoices.filter((v) => v !== voice);
-      };
-    });
+    const samples = await prepareMidi(notes, instrument, context);
+    if (request === playRequest) {
+      scheduleSamples(context, samples, instrument, context.currentTime, options);
+    }
   } catch (error) {
-    console.error(`Error durante la reproducción de ${instrument}:`, error);
+    if (request !== playRequest) return;
     stop();
     throw error;
   }

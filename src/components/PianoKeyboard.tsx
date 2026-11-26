@@ -1,5 +1,6 @@
+import { uiText } from "../uiText";
 import { chordNotes, chordMidi, type Root } from "../music/chords";
-import { noteLabel, type NotationMode } from "../music/notation";
+import { noteLabel, type ChordLanguage, type NotationMode } from "../music/notation";
 import { getPianoFingering } from "../music/piano";
 
 const SEMITONES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -9,6 +10,10 @@ export interface PianoKeyboardProps {
   type: string;
   notation?: NotationMode;
   guideMode?: boolean;
+  language?: ChordLanguage;
+  pitches?: number[];
+  playingNote?: number | null;
+  alternatePosition?: boolean;
 }
 
 export default function PianoKeyboard({
@@ -16,11 +21,16 @@ export default function PianoKeyboard({
   type,
   notation = "both",
   guideMode = false,
+  language = "es",
+  pitches,
+  playingNote,
+  alternatePosition = false,
 }: PianoKeyboardProps) {
-  const cNotes = chordNotes(root as any, type);
-  const midiNotes = chordMidi(root as Root, type);
+  const t = uiText(language);
+  const cNotes = chordNotes(root as Root, type);
+  const midiNotes = pitches ?? chordMidi(root as Root, type);
   const pcs = new Set(midiNotes);
-  const fingerings = guideMode ? getPianoFingering(type, cNotes.length) : null;
+  const fingerings = guideMode && !alternatePosition ? getPianoFingering(type, cNotes.length) : null;
 
   // Map each pitch class to its finger number if fingering exists
   const pcToFinger: Record<string, number> = {};
@@ -32,7 +42,7 @@ export default function PianoKeyboard({
     });
   }
 
-  const start = 60; // C4: root-position chord matches playback
+  const start = Math.min(60, Math.floor(Math.min(...midiNotes) / 12) * 12);
   const keys = Array.from({ length: Math.max(24, Math.ceil((Math.max(...midiNotes) - start + 1) / 12) * 12) }, (_, i) => start + i);
   const isBlack = (m: number) => [1, 3, 6, 8, 10].includes(m % 12);
 
@@ -70,7 +80,8 @@ export default function PianoKeyboard({
                     width={whiteKeyWidth - 2}
                     height={svgHeight}
                     rx={3}
-                    fill={active ? "#6482ff" : "#f0f2f5"}
+                    data-playing-midi={playingNote === m ? m : undefined}
+                    fill={playingNote === m ? "var(--success)" : active ? "#6482ff" : "#f0f2f5"}
                     stroke="#1a1c24"
                     strokeWidth={1.5}
                   />
@@ -129,7 +140,8 @@ export default function PianoKeyboard({
                     width={18}
                     height={110}
                     rx={2}
-                    fill={active ? "#ff5252" : "#1a1c23"}
+                    data-playing-midi={playingNote === m ? m : undefined}
+                    fill={playingNote === m ? "var(--success)" : active ? "#ff5252" : "#1a1c23"}
                     stroke="#000"
                     strokeWidth={1}
                   />
@@ -158,21 +170,21 @@ export default function PianoKeyboard({
 
       {guideMode && fingerings && (
         <div style={{ marginTop: 10, fontSize: 11, color: "rgba(255,255,255,0.75)", display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center" }}>
-          <span style={{ fontWeight: 600, color: "#8aa4ff" }}>Sugerencia M.D. · posición fundamental:</span>
-          <span>1 pulgar</span>
+          <span style={{ fontWeight: 600, color: "#8aa4ff" }}>{t.rightHand}</span>
+          <span>1 {t.thumb}</span>
           <span>•</span>
-          <span>2 índice</span>
+          <span>2 {t.index}</span>
           <span>•</span>
-          <span>3 medio</span>
+          <span>3 {t.middle}</span>
           <span>•</span>
-          <span>4 anular</span>
+          <span>4 {t.ring}</span>
           <span>•</span>
-          <span>5 meñique</span>
+          <span>5 {t.pinky}</span>
         </div>
       )}
       {guideMode && !fingerings && (
         <div style={{ marginTop: 8, fontSize: 11, color: "rgba(255,255,255,0.5)" }}>
-          Posición libre (sin digitación convencional cerrada)
+          {t.freePosition}
         </div>
       )}
     </div>

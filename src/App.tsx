@@ -1,14 +1,18 @@
-import { useState, useEffect } from "react";
-import { ROOTS, CHORD_TYPES, chordNotes, chordMidi, type Root } from "./music/chords";
-import { playMidi, stop } from "./audio/player";
+import { useState, useEffect, useMemo, useRef, useReducer, useLayoutEffect, useCallback } from "react";
+import { chordNotes, chordMidi, type Root } from "./music/chords";
+import { Note } from "tonal";
+import ProgressionPicker from "./components/ProgressionPicker";
+import TransportButton from "./components/TransportButton";
+import { progressionName, uiText } from "./uiText";
+import ChordSelectors from "./components/ChordSelectors";
+import { ProgressionPlayer, type ProgressionMode, type TransportStatus } from "./audio/progressionPlayer";
+import { playMidi } from "./audio/player";
 import PianoKeyboard from "./components/PianoKeyboard";
 import GuitarDiagram from "./components/GuitarDiagram";
-import { VOICINGS, voicingPitches, guitarVoicingKey } from "./music/guitar";
+import { VOICINGS } from "./music/guitar";
 import "./styles/tokens.css";
 import {
   noteLabel,
-  loadNotation,
-  loadChordLanguage,
   chordQualityLabel,
   formatChordTitle,
   type NotationMode,
@@ -16,126 +20,256 @@ import {
 } from "./music/notation";
 import {
   PROGRESSION_PRESETS,
-  parseProgression,
+  BUILT_IN_PROGRESSIONS,
+  SAVED_PROGRESSION_KEY,
+  progressionChordSymbol,
+  progressionChordToken,
+  progressionVoicing,
   type ParsedChord,
 } from "./music/progressions";
+
+import { createHistory, type HistoryAction } from "./editor/history";
+import { loadProject, projectHistory, sameChords, type Project } from "./editor/project";
+import { historyShortcut } from "./editor/shortcuts";
+
+const emptyChords: ParsedChord[] = [];
+const newProgressionId = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
 
 export default function App() {
   // Navigation mode
   const [appMode, setAppMode] = useState<"chord" | "progression">("chord");
 
-  // Chord exploration state
-  const [root, setRoot] = useState<Root>("C");
-  const [type, setType] = useState<string>("major");
-  const [instrument, setInstrument] = useState<"piano" | "guitar">("piano");
-  const [guideMode, setGuideMode] = useState(true);
-
-  // Internationalization / notation state
-  const [notation, setNotation] = useState<NotationMode>(loadNotation());
-  const [chordLang, setChordLang] = useState<ChordLanguage>(loadChordLanguage());
-
-  // Audio feedback state
+  const [history, dispatch] = useReducer(projectHistory, undefined, () => createHistory(loadProject()));
+  const project = history.present;
+  const { root, type, instrument, guideMode, notation, chordLang, library, savedProgressions, selectedProgressionId, bpm, playMode, repeat } = project;
+  const t = uiText(chordLang);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [selection, setSelection] = useState({ revision: history, index: 0 });
+  if (selection.revision !== history) {
+    setSelection({ revision: history, index: history.location?.index ?? selection.index });
+  }
+  const editGroup = useRef<symbol | undefined>(undefined);
+  const [bpmDraft, setBpmDraft] = useState<{ text: string; value: number } | null>(null);
+  const [status, setStatus] = useState<TransportStatus>("idle");
+  const [playing, setPlaying] = useState<{ index: number; note: number | null } | null>(null);
+  const [player] = useState(() => new ProgressionPlayer(setStatus, setPlaying, setPlaybackError));
 
-  // Progression mode state
-  const [selectedPresetId, setSelectedPresetId] = useState<string>("rock");
-  const [customInput, setCustomInput] = useState<string>("Em - Am - B7 - Em");
-  const [progressionChords, setProgressionChords] = useState<ParsedChord[]>(() =>
-    parseProgression("Em - Am - B7 - Em")
-  );
-  const [progressionIndex, setProgressionIndex] = useState<number>(0);
-
-  // Persist preferences
+  useEffect(() => () => player.stop(), [player]);
   useEffect(() => {
     localStorage.setItem("acordia-notation", notation);
   }, [notation]);
-
   useEffect(() => {
     localStorage.setItem("acordia-chord-lang", chordLang);
+    document.documentElement.lang = chordLang;
   }, [chordLang]);
-
-  // When preset changes, update progression chords
   useEffect(() => {
-    if (selectedPresetId === "custom") {
-      setProgressionChords(parseProgression(customInput));
-    } else {
-      const preset = PROGRESSION_PRESETS.find((p) => p.id === selectedPresetId);
-      if (preset) {
-        setProgressionChords(parseProgression(preset.chordStrings.join(" - ")));
-        setProgressionIndex(0);
-      }
-    }
-  }, [selectedPresetId]);
-
-  // Keep progression index within bounds
+    localStorage.setItem(SAVED_PROGRESSION_KEY, JSON.stringify(savedProgressions));
+  }, [savedProgressions]);
   useEffect(() => {
-    if (progressionIndex >= progressionChords.length && progressionChords.length > 0) {
-      setProgressionIndex(0);
+    localStorage.setItem("acordia-progression-bpm", String(bpm));
+    localStorage.setItem("acordia-progression-mode", playMode);
+  }, [bpm, playMode]);
+
+  const progression = useMemo(() => library.find((entry) => entry.id === selectedProgressionId), [library, selectedProgressionId]);
+  const progressionChords = progression?.chords ?? emptyChords;
+  const template = BUILT_IN_PROGRESSIONS.find(({ id }) => id === progression?.id);
+  const saved = savedProgressions.find(({ id }) => id === progression?.id);
+  const shownName = progression && template?.name === progression.name
+    ? progressionName(progression.id, progression.name, chordLang) : progression?.name ?? "";
+  const progressionIndex = Math.min(selection.index, Math.max(0, progressionChords.length - 1));
+  const previousAudio = useRef({ project, progression, appMode });
+  useLayoutEffect(() => {
+    const previous = previousAudio.current;
+    previousAudio.current = { project, progression, appMode };
+    if (previous.project.instrument !== instrument || previous.project.playMode !== playMode
+      || (appMode === "chord" && (previous.project.root !== root || previous.project.type !== type))
+      || (appMode === "progression" && (previous.progression?.id !== progression?.id
+        || previous.progression?.chords !== progression?.chords))) player.stop();
+    if (previous.project.bpm !== bpm) player.setTempo(bpm);
+    if (previous.project.repeat !== repeat) player.setRepeat(repeat);
+  }, [project, progression, appMode, instrument, playMode, root, type, bpm, repeat, player]);
+
+  useEffect(() => {
+    const persisted = template ?? saved;
+    if (persisted) localStorage.setItem("acordia-progression-selected", persisted.id);
+  }, [template, saved]);
+
+  const applyHistory = useCallback((action: "undo" | "redo") => {
+    setBpmDraft(null);
+    dispatch({ type: action });
+  }, []);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      const action = historyShortcut(event);
+      if (!action) return;
+      const available = action === "undo" ? history.past.length : history.future.length;
+      if (!available) return;
+      event.preventDefault();
+      applyHistory(action);
     }
-  }, [progressionChords, progressionIndex]);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [applyHistory, history.past.length, history.future.length]);
 
-  // Active chord depends on current app mode
-  const activeRoot: Root =
-    appMode === "progression" && progressionChords[progressionIndex]
-      ? progressionChords[progressionIndex].root
-      : root;
+  function edit(update: (state: Project) => Project, options?: Pick<Extract<HistoryAction<Project>, { type: "edit" }>, "group" | "location">) {
+    dispatch({ type: "edit", update, ...options });
+  }
 
-  const activeType: string =
-    appMode === "progression" && progressionChords[progressionIndex]
-      ? progressionChords[progressionIndex].type
-      : type;
+  function setting<K extends keyof Project>(key: K, value: Project[K], group?: symbol) {
+    edit((state) => ({ ...state, [key]: value }), { group });
+  }
 
-  const notes = chordNotes(activeRoot, activeType);
+  function here() {
+    return { id: progression?.id ?? "", index: progressionIndex };
+  }
 
-  const handleInstrumentChange = (newInst: "piano" | "guitar") => {
-    stop();
-    setInstrument(newInst);
-  };
+  const beginGroup = () => { editGroup.current = Symbol(); };
+  const endGroup = () => { editGroup.current = undefined; };
+  const editedChord = progressionChords[progressionIndex];
+  const inversionOptions = useMemo(() => editedChord ? chordMidi(editedChord.root, editedChord.type) : [], [editedChord]);
+  const progressionOptions = useMemo(() => {
+    const savedById = new Map(savedProgressions.map((entry) => [entry.id, entry]));
+    return library.filter(({ id }) => id === selectedProgressionId || savedById.has(id)
+      || BUILT_IN_PROGRESSIONS.some((entry) => entry.id === id)).map((entry) => {
+      const original = BUILT_IN_PROGRESSIONS.find(({ id }) => id === entry.id);
+      const persisted = savedById.get(entry.id);
+      const preset = PROGRESSION_PRESETS.find(({ id }) => id === entry.id);
+      const name = original
+        ? progressionName(entry.id, original.name, chordLang)
+        : persisted?.name ?? (entry.name.trim() || t.newProgression);
+      return { id: entry.id, name, description: preset?.description ?? (!original && !persisted ? t.draft : undefined) };
+    });
+  }, [library, savedProgressions, selectedProgressionId, chordLang, t]);
+  const visibleIndex = playing?.index ?? progressionIndex;
+  const activeChord = appMode === "progression" ? progressionChords[visibleIndex] : undefined;
+  const activeRoot = activeChord?.root ?? root;
+  const activeType = activeChord?.type ?? type;
+  const notes = useMemo(() => chordNotes(activeRoot, activeType), [activeRoot, activeType]);
+  const voicing = useMemo(() => progressionVoicing(activeChord ?? { root, type, raw: "" }, instrument),
+    [activeChord, root, type, instrument]);
+  const { pitches, frets } = voicing;
 
-  const handlePlayChord = async (chordRoot: Root, chordType: string) => {
+  const handleInstrumentChange = (instrument: Project["instrument"]) => setting("instrument", instrument);
+
+  const handlePlayChord = async () => {
+    player.stop();
     setPlaybackError(null);
     try {
-      if (instrument === "guitar") {
-        const voicingKey = guitarVoicingKey(chordRoot, chordType);
-        const voicing = VOICINGS[voicingKey];
-        if (voicing) {
-          const pitches = voicingPitches(voicing);
-          await playMidi(pitches, "guitar", { strum: true, strumDelay: 0.032 });
-        } else {
-          await playMidi(chordMidi(chordRoot, chordType, 3), "guitar", {
-            strum: true,
-            strumDelay: 0.032,
-          });
-        }
-      } else {
-        await playMidi(chordMidi(chordRoot, chordType), "piano");
-      }
+      if (instrument === "guitar") await playMidi(pitches, instrument, { strum: true, strumDelay: 0.032 });
+      else await playMidi(pitches, instrument);
     } catch (err) {
       setPlaybackError(err instanceof Error ? err.message : "Error al reproducir audio");
     }
   };
 
+  function selectProgression(id: string) {
+    setPlaybackError(null);
+    edit((state) => ({ ...state, selectedProgressionId: id }),
+      { location: { before: here(), after: { id, index: 0 } } });
+  }
+
+  function updateChords(chords: ParsedChord[], index: number) {
+    if (!progression) return;
+    setPlaybackError(null);
+    const location = { before: here(), after: { id: progression.id, index } };
+    edit((state) => ({
+      ...state,
+      library: state.library.map((entry) => entry.id === progression.id ? { ...entry, chords } : entry),
+    }), { location });
+  }
+
+  function editChord(chord: ParsedChord) {
+    updateChords(progressionChords.map((item, index) => index === progressionIndex
+      ? { ...chord, raw: progressionChordToken(chord) } : item), progressionIndex);
+  }
+
+  function moveChord(target: number) {
+    const chords = [...progressionChords];
+    const [chord] = chords.splice(progressionIndex, 1);
+    chords.splice(target, 0, chord);
+    updateChords(chords, target);
+  }
+
+  const selectChord = useCallback((index: number) => {
+    player.stop();
+    setSelection((current) => ({ ...current, index }));
+  }, [player]);
+
+  function createProgression() {
+    const id = newProgressionId();
+    edit((state) => ({
+      ...state, selectedProgressionId: id,
+      library: [...state.library, { id, name: "", chords: [] }],
+    }), { location: { before: here(), after: { id, index: 0 } } });
+  }
+
+  function saveProgression() {
+    if (!progression || !progression.chords.length || !shownName.trim()) return;
+    const id = template ? newProgressionId() : progression.id;
+    const name = template && template.name === progression.name ? t.savedName(shownName) : shownName.trim();
+    const entry = { ...progression, id, name };
+    edit((state) => ({
+      ...state, selectedProgressionId: id,
+      library: template ? [...state.library, entry] : state.library.map((item) => item.id === id ? entry : item),
+      savedProgressions: saved ? state.savedProgressions.map((item) => item.id === id ? entry : item)
+        : [...state.savedProgressions, entry],
+    }), { location: { before: here(), after: { id, index: progressionIndex } } });
+  }
+
+  function deleteProgression() {
+    if (!saved || !window.confirm(t.confirmDelete(saved.name))) return;
+    const id = BUILT_IN_PROGRESSIONS[0].id;
+    edit((state) => ({
+      ...state, selectedProgressionId: id,
+      library: state.library.filter((item) => item.id !== saved.id),
+      savedProgressions: state.savedProgressions.filter((item) => item.id !== saved.id),
+    }), { location: { before: here(), after: { id, index: 0 } } });
+  }
+
+  function playProgression() {
+    setPlaybackError(null);
+    player.setTempo(bpm);
+    player.setRepeat(repeat);
+    const voicings = new Map<string, number[]>();
+    const sequence = progressionChords.map((chord) => {
+      const key = [chord.root, chord.type, chord.inversion ?? 0, chord.octaveShift ?? 0].join("/");
+      let notes = voicings.get(key);
+      if (!notes) {
+        notes = progressionVoicing(chord, instrument).pitches;
+        // Arpeggios follow pitch order. Keep doubled strings at their actual octave.
+        if (playMode === "arpeggio") notes = [...notes].sort((a, b) => a - b);
+        voicings.set(key, notes);
+      }
+      return notes;
+    });
+    void player.play(sequence, instrument, playMode);
+  }
+
   const handleResetChord = () => {
-    stop();
-    setRoot("C");
-    setType("major");
+    edit((state) => ({ ...state, root: "C", type: "major" }));
     setPlaybackError(null);
   };
 
-  // Progression navigation
-  const handlePrevProgressionChord = () => {
-    if (progressionChords.length === 0) return;
-    stop();
-    const nextIdx = (progressionIndex - 1 + progressionChords.length) % progressionChords.length;
-    setProgressionIndex(nextIdx);
-  };
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = strip.current;
+    const current = row?.querySelector<HTMLButtonElement>('[aria-current="step"]')
+      ?? row?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    if (!row || !current) return;
+    const bounds = row.getBoundingClientRect();
+    const target = current.getBoundingClientRect();
+    if (target.left < bounds.left) row.scrollLeft += target.left - bounds.left - 4;
+    else if (target.right > bounds.right) row.scrollLeft += target.right - bounds.right + 4;
+  }, [visibleIndex, playing?.index, appMode, progression?.id]);
 
-  const handleNextProgressionChord = () => {
-    if (progressionChords.length === 0) return;
-    stop();
-    const nextIdx = (progressionIndex + 1) % progressionChords.length;
-    setProgressionIndex(nextIdx);
-  };
+  const sequence = useMemo(() => progressionChords.map((chord, index) => (
+    <button type="button" key={index} aria-pressed={index === progressionIndex}
+      aria-current={index === playing?.index ? "step" : undefined} onClick={() => selectChord(index)}>
+      {index + 1}. {noteLabel(chord.root, notation)} {chordQualityLabel(chord.type, chordLang, true)}
+      {chord.inversion ? ` / ${noteLabel(progressionChordSymbol(chord).split("/")[1], notation)}` : ""}
+    </button>
+  )), [progressionChords, progressionIndex, playing?.index, selectChord, notation, chordLang]);
 
   return (
     <main style={{ minHeight: "100vh", padding: "20px 16px 40px", display: "flex", flexDirection: "column", gap: 18 }}>
@@ -170,59 +304,69 @@ export default function App() {
               aria-pressed={instrument === "guitar"}
               style={{ padding: "6px 14px", border: "none", background: instrument === "guitar" ? "var(--surface-active)" : "transparent" }}
             >
-              Guitarra
+              {t.guitar}
             </button>
           </div>
 
-          {/* Notation Preferences */}
-          <label className="preference">Notación
-          <select
-            value={notation}
-            onChange={(e) => setNotation(e.target.value as NotationMode)}
-            aria-label="Notación"
-            title="Notación de notas"
-          >
-            <option value="both">Ambas</option>
-            <option value="american">Anglosajona</option>
-            <option value="latin">Latina</option>
-          </select>
-          </label>
+          <div className="header-preferences">
+            <label className="preference">{t.notation}
+            <select
+              value={notation}
+              onChange={(e) => setting("notation", e.target.value as NotationMode)}
+              aria-label={t.notation}
+              title={t.notationTitle}
+            >
+              <option value="both">{t.both}</option>
+              <option value="american">{t.american}</option>
+              <option value="latin">{t.latin}</option>
+            </select>
+            </label>
 
-          <label className="preference">Idioma
-          <select
-            value={chordLang}
-            onChange={(e) => setChordLang(e.target.value as ChordLanguage)}
-            aria-label="Idioma"
-          >
-            <option value="es">Español</option>
-            <option value="en">Inglés</option>
-          </select>
-          </label>
+            <label className="preference">{t.language}
+            <select
+              value={chordLang}
+              onChange={(e) => setting("chordLang", e.target.value as ChordLanguage)}
+              aria-label={t.language}
+            >
+              <option value="es">{t.spanish}</option>
+              <option value="en">{t.english}</option>
+            </select>
+            </label>
+          </div>
         </div>
       </header>
 
       {/* MODE TABS */}
-      <nav style={{ display: "flex", gap: 8, justifyContent: "flex-start" }}>
+      <nav className="editor-toolbar">
         <button
           className={appMode === "chord" ? "active" : ""}
+          aria-pressed={appMode === "chord"}
           onClick={() => {
-            stop();
+            player.stop();
             setAppMode("chord");
           }}
           style={{ padding: "8px 18px", borderRadius: 10 }}
         >
-          Explorar Acorde
+          {t.chordTab}
         </button>
         <button
           className={appMode === "progression" ? "active" : ""}
+          aria-pressed={appMode === "progression"}
           onClick={() => {
-            stop();
+            player.stop();
             setAppMode("progression");
           }}
           style={{ padding: "8px 18px", borderRadius: 10 }}
         >
-          Practicar Progresiones
+          {t.progressionTab}
         </button>
+        <details className="editor-history">
+          <summary aria-label={t.history} title={t.history}>⋯</summary>
+          <div>
+            <button disabled={!history.past.length} onClick={() => applyHistory("undo")}>{t.undo}</button>
+            <button disabled={!history.future.length} onClick={() => applyHistory("redo")}>{t.redo}</button>
+          </div>
+        </details>
       </nav>
 
       {/* CHORD EXPLORER CONTROLS (when appMode === 'chord') */}
@@ -230,148 +374,130 @@ export default function App() {
         <section className="glass" style={{ padding: "18px 20px", display: "grid", gap: 16 }}>
           <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
             <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-              <label style={{ fontSize: 13, color: "var(--text-muted)", fontWeight: 500 }}>
-                Tónica:
-                <select
-                  value={root}
-                  onChange={(e) => setRoot(e.target.value as Root)}
-                  style={{ marginLeft: 8 }}
-                >
-                  {ROOTS.map((r) => (
-                    <option key={r} value={r}>
-                      {noteLabel(r, notation)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label style={{ fontSize: 13, color: "var(--text-muted)", fontWeight: 500 }}>
-                Especie:
-                <select
-                  value={type}
-                  onChange={(e) => setType(e.target.value)}
-                  style={{ marginLeft: 8 }}
-                >
-                  {CHORD_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {chordQualityLabel(t, chordLang, true)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <ChordSelectors root={root} type={type} notation={notation} language={chordLang} onRoot={(value: Root) => setting("root", value)} onType={(value) => setting("type", value)} />
             </div>
 
-            <button onClick={handleResetChord} style={{ fontSize: 12, padding: "6px 12px", opacity: 0.8 }} title="Restablecer a C mayor">
-              Restablecer
+            <button onClick={handleResetChord} style={{ fontSize: 12, padding: "6px 12px", opacity: 0.8 }} title={t.resetTitle}>
+              {t.reset}
             </button>
           </div>
         </section>
       )}
 
-      {/* PROGRESSIONS CONTROLS (when appMode === 'progression') */}
       {appMode === "progression" && (
-        <section className="glass" style={{ padding: "18px 20px", display: "grid", gap: 16 }}>
-          <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
-            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", width: "100%", maxWidth: 600 }}>
-              <label style={{ fontSize: 13, color: "var(--text-muted)", fontWeight: 500 }}>
-                Progresión:
-                <select
-                  aria-label="Progresión"
-                  value={selectedPresetId}
-                  onChange={(e) => setSelectedPresetId(e.target.value)}
-                  style={{ marginLeft: 8 }}
-                >
-                  {PROGRESSION_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.description})
-                    </option>
-                  ))}
-                  <option value="custom">Personalizada (escribir...)</option>
-                </select>
+        <section className="glass progression-panel" aria-label={t.editor}>
+          <div className="progression-count" data-testid="progression-count">
+            {t.count(progressionChords.length ? visibleIndex + 1 : 0, progressionChords.length)}
+          </div>
+          <div className="progression-row">
+            <ProgressionPicker options={progressionOptions} selectedId={selectedProgressionId} onSelect={selectProgression} language={chordLang} />
+            <button onClick={createProgression}>{t.newProgression}</button>
+          </div>
+          {progression && (
+            <div className="progression-row">
+              <label className="progression-field">{t.name}
+                <input type="text" value={shownName} onFocus={beginGroup} onBlur={endGroup} onChange={(e) => {
+                  const name = e.target.value;
+                  edit((state) => ({ ...state, library: state.library.map((entry) =>
+                    entry.id === progression.id ? { ...entry, name } : entry) }),
+                    { group: editGroup.current, location: { before: here(), after: here() } });
+                }} />
               </label>
-
-              {selectedPresetId === "custom" && (
-                <input
-                  type="text"
-                  value={customInput}
-                  onChange={(e) => {
-                    setCustomInput(e.target.value);
-                    setProgressionChords(parseProgression(e.target.value));
-                    setProgressionIndex(0);
-                    stop();
-                  }}
-                  placeholder="Ej: Em - Am - B7 - Em"
-                  style={{ flex: 1, minWidth: 200 }}
-                  aria-label="Progresión personalizada"
-                />
-              )}
+              <button disabled={!shownName.trim() || !progressionChords.length
+                || Boolean(saved && saved.name === shownName.trim() && sameChords(saved.chords, progressionChords))}
+                onClick={saveProgression}>{t.save}</button>
+              {saved && <button onClick={deleteProgression}>{t.delete}</button>}
             </div>
-
-            {progressionChords.length > 0 && (
-              <span style={{ fontSize: 12, color: "var(--text-dim)", fontFamily: "monospace" }}>
-                Acorde {progressionIndex + 1} de {progressionChords.length}
-              </span>
-            )}
-          </div>
-
-          {/* Sequence Chips Bar */}
-          <div style={{ display: "flex", gap: 8, alignItems: "center", overflowX: "auto", paddingBottom: 4 }}>
-            {progressionChords.map((pc, idx) => {
-              const isCurrent = idx === progressionIndex;
-              return (
-                <button
-                  key={idx}
-                  onClick={() => {
-                    stop();
-                    setProgressionIndex(idx);
-                  }}
-                  style={{
-                    padding: "6px 14px",
-                    borderRadius: 20,
-                    fontSize: 13,
-                    fontWeight: isCurrent ? 700 : 500,
-                    background: isCurrent ? "var(--surface-active)" : "var(--surface)",
-                    borderColor: isCurrent ? "var(--accent)" : "var(--border)",
-                    boxShadow: isCurrent ? "0 0 12px var(--accent-glow)" : "none",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  <span style={{ opacity: 0.6, fontSize: 11, marginRight: 4 }}>{idx + 1}.</span>
-                  {noteLabel(pc.root, notation)} {chordQualityLabel(pc.type, chordLang, true)}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Stepper Navigation Buttons */}
-          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-            <button onClick={handlePrevProgressionChord} disabled={progressionChords.length <= 1}>
-              ◀ Anterior
-            </button>
-            <button onClick={handleNextProgressionChord} disabled={progressionChords.length <= 1}>
-              Siguiente ▶
-            </button>
+          )}
+          {sequence.length > 0 && (
+            <div ref={strip} className="progression-sequence" role="group" aria-label={t.sequence}>{sequence}</div>
+          )}
+          {progression && (
+            <div className="progression-row">
+              {editedChord && (
+                <>
+                  <ChordSelectors root={editedChord.root} type={editedChord.type} notation={notation} language={chordLang}
+                    onRoot={(root) => editChord({ ...editedChord, root })}
+                    onType={(type) => editChord({ ...editedChord, type, inversion: 0 })} />
+                  <label className="progression-field">{t.inversion}
+                    <select aria-label={t.inversion} value={editedChord.inversion ?? 0} onChange={(e) => editChord({ ...editedChord, inversion: Number(e.target.value) })}>
+                      {inversionOptions.map((midi, index) => (
+                        <option key={midi} value={index}>{index === 0 ? t.rootPosition : t.inversionNumber(index)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="progression-field">{t.register}
+                    <select aria-label={t.register} value={editedChord.octaveShift ?? 0} onChange={(e) => editChord({ ...editedChord, octaveShift: Number(e.target.value) })}>
+                      <option value={-1}>{t.low}</option>
+                      <option value={0}>{t.standard}</option>
+                      <option value={1}>{t.high}</option>
+                    </select>
+                  </label>
+                  {progressionChords.length > 1 && (
+                    <label className="progression-field">{t.position}
+                      <select aria-label={t.position} value={progressionIndex} onChange={(e) => moveChord(Number(e.target.value))}>
+                        {progressionChords.map((_, index) => <option key={index} value={index}>{index + 1}</option>)}
+                      </select>
+                    </label>
+                  )}
+                  <button onClick={() => updateChords(progressionChords.filter((_, index) => index !== progressionIndex), progressionIndex)}>{t.removeChord}</button>
+                </>
+              )}
+              <button onClick={() => updateChords([...progressionChords, { root: "C", type: "major", raw: "C" }], progressionChords.length)}>{t.addChord}</button>
+            </div>
+          )}
+          <div className="progression-row progression-transport" role="group" aria-label={t.progressionPlayer}>
+            <TransportButton icon="play" label={t.playProgression} disabled={!progressionChords.length || status !== "idle"} onClick={playProgression} />
+            <TransportButton icon={status === "paused" ? "play" : "pause"} label={status === "paused" ? t.resume : t.pause}
+              disabled={status !== "playing" && status !== "paused"} onClick={() => status === "paused" ? player.resume() : player.pause()} />
+            <TransportButton icon="stop" label={t.stopProgression} disabled={status === "idle"} onClick={() => player.stop()} />
+            <label className="progression-field">BPM
+              <input type="number" min={30} max={300} value={bpmDraft?.value === bpm ? bpmDraft.text : bpm}
+                onFocus={beginGroup}
+                onBlur={() => { endGroup(); setBpmDraft(null); }}
+                onChange={(e) => {
+                  const value = e.target.valueAsNumber;
+                  const valid = Number.isInteger(value) && value >= 30 && value <= 300;
+                  setBpmDraft({ text: e.target.value, value: valid ? value : bpm });
+                  if (valid) setting("bpm", value, editGroup.current);
+                }} />
+            </label>
+            <label className="progression-field">{t.mode}
+              <select aria-label={t.mode} value={playMode} onChange={(e) => {
+                setting("playMode", e.target.value as ProgressionMode);
+              }}>
+                <option value="chords">{t.chords}</option>
+                <option value="arpeggio">{t.arpeggio}</option>
+              </select>
+            </label>
+            <label className="progression-field">
+              <input type="checkbox" checked={repeat} onChange={(e) => {
+                setting("repeat", e.target.checked);
+              }} />
+              {t.repeat}
+            </label>
+            {status === "loading" && <span role="status">{t.loading}</span>}
           </div>
         </section>
       )}
 
-      {appMode === "progression" && progressionChords.length === 0 && <p role="alert">Ingresá una progresión válida, por ejemplo Em → Am → B7 → Em.</p>}
       {/* UNIFIED VISUALIZER & PLAYBACK CARD */}
       <section hidden={appMode === "progression" && progressionChords.length === 0} className="glass" style={{ padding: "24px 20px", display: appMode === "progression" && progressionChords.length === 0 ? "none" : "grid", gap: 18 }}>
         {/* Chord Title & Notes */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 12, borderBottom: "1px solid var(--border)", paddingBottom: 16 }}>
           <div>
             <div style={{ fontSize: 12, textTransform: "uppercase", letterSpacing: "1px", color: "var(--accent)", fontWeight: 600, marginBottom: 4 }}>
-              {appMode === "progression" ? `Progresión: Acorde ${progressionIndex + 1} de ${progressionChords.length}` : "Acorde Seleccionado"}
+              {t.selectedChord}
             </div>
             <h2 style={{ margin: 0, fontSize: 26, fontWeight: 700 }}>
               {formatChordTitle(activeRoot, activeType, notation, chordLang)}
+              {activeChord?.inversion ? ` / ${noteLabel(progressionChordSymbol(activeChord).split("/")[1], notation)}` : ""}
             </h2>
           </div>
 
           {/* Note Chips */}
           <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-            <span style={{ fontSize: 12, color: "var(--text-muted)", marginRight: 4 }}>Notas:</span>
+            <span style={{ fontSize: 12, color: "var(--text-muted)", marginRight: 4 }}>{t.notes}</span>
             {notes.map((n) => (
               <span
                 key={n}
@@ -393,34 +519,25 @@ export default function App() {
 
         {/* Playback Controls & Mode Options */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
-          <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-            <button
-              className="primary"
-              disabled={appMode === "progression" && progressionChords.length === 0}
-              onClick={() => handlePlayChord(activeRoot, activeType)}
-              style={{ padding: "9px 20px", fontSize: 14 }}
-            >
-              Play
-            </button>
-            <button onClick={stop} style={{ padding: "9px 18px", fontSize: 14 }}>
-              Stop
-            </button>
+          <div className="progression-row" role="group" aria-label={t.chordPlayer}>
+            <TransportButton icon="play" label={t.playChord} onClick={handlePlayChord} />
+            <TransportButton icon="stop" label={t.stopChord} disabled={status !== "idle"} onClick={() => player.stop()} />
 
             {playbackError && (
               <span role="alert" style={{ color: "var(--danger)", fontSize: 12, marginLeft: 8 }}>
-                {playbackError}
+                {t.audioError}
               </span>
             )}
           </div>
 
           {(
             <button
-              onClick={() => setGuideMode(!guideMode)}
+              onClick={() => setting("guideMode", !guideMode)}
               aria-pressed={guideMode}
               style={{ fontSize: 12, padding: "6px 12px" }}
-              title="Mostrar u ocultar sugerencias de dedos"
+              title={t.guideTitle}
             >
-              {guideMode ? "Modo guía: Dedos activos" : "Modo simple: Dedos ocultos"}
+              {guideMode ? t.guide : t.simple}
             </button>
           )}
         </div>
@@ -443,26 +560,34 @@ export default function App() {
               type={activeType}
               notation={notation}
               guideMode={guideMode}
+              language={chordLang}
+              pitches={pitches}
+              playingNote={playing?.note}
+              alternatePosition={Boolean(activeChord?.inversion)}
             />
-          ) : VOICINGS[guitarVoicingKey(activeRoot, activeType)] ? (
-            <GuitarDiagram root={activeRoot} type={activeType} notation={notation} guideMode={guideMode} />
+          ) : frets ? (
+            <GuitarDiagram root={activeRoot} type={activeType} notation={notation} guideMode={guideMode} playingNote={playing?.note} language={chordLang} />
           ) : (
             <div style={{ textAlign: "center", padding: "16px 20px", maxWidth: 420 }}>
               <p style={{ margin: "0 0 8px 0", fontSize: 15, fontWeight: 600, color: "rgba(255,255,255,0.9)" }}>
-                Sin digitación verificada para {noteLabel(activeRoot, notation)} {chordQualityLabel(activeType, chordLang, true)}.
+                {t.forChord(`${noteLabel(activeRoot, notation)} ${chordQualityLabel(activeType, chordLang, true)}`)}
               </p>
               <p style={{ margin: "0 0 16px 0", fontSize: 13, color: "var(--text-muted)" }}>
-                Notas del acorde: {notes.map((n) => noteLabel(n, notation)).join(" ")}
+                {t.chordNotes} {pitches.map((midi) => (
+                  <span data-playing-midi={playing?.note === midi ? midi : undefined} className={playing?.note === midi ? "playing-pitch" : undefined} key={midi}>
+                    {noteLabel(Note.pitchClass(Note.fromMidi(midi)), notation)}{Math.floor(midi / 12) - 1}{" "}
+                  </span>
+                ))}
               </p>
               <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
-                <button onClick={() => handleInstrumentChange("piano")}>Ver en piano</button>
+                <button onClick={() => handleInstrumentChange("piano")}>{t.viewPiano}</button>
                 {appMode === "chord" && VOICINGS[`${activeRoot} major`] && activeType !== "major" && (
                   <button
                     onClick={() => {
-                      if (appMode === "chord") setType("major");
+                      if (appMode === "chord") setting("type", "major");
                     }}
                   >
-                    Ver acorde relacionado: {noteLabel(activeRoot, notation)} mayor
+                    {t.related} · {noteLabel(activeRoot, notation)} {chordQualityLabel("major", chordLang)}
                   </button>
                 )}
               </div>
