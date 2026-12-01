@@ -102,3 +102,20 @@ describe("protected templates and saved progression migration", () => {
     localStorage.clear();
   });
 });
+
+it("recovers from corrupt JSON and skips malformed, duplicate and reserved entries", async () => {
+  const { loadProgressionLibrary, SAVED_PROGRESSION_KEY } = await import("../src/music/progressions");
+  localStorage.clear();
+  localStorage.setItem(SAVED_PROGRESSION_KEY, "{");
+  expect(loadProgressionLibrary()).toHaveLength(PROGRESSION_PRESETS.length);
+  expect(localStorage.getItem(SAVED_PROGRESSION_KEY)).toBe("{");
+
+  const entry = { id: "empty", name: "", chords: [], settings: { bpm: 160, playMode: "arpeggio", repeat: true } };
+  localStorage.setItem(SAVED_PROGRESSION_KEY, JSON.stringify([
+    null, { ...entry, id: "rock" }, { ...entry, id: "" },
+    { ...entry, id: "invalid-chord", chords: [{ root: "C", type: "major", inversion: 100 }] },
+    entry, { ...entry, name: "Duplicate" },
+  ]));
+  expect(loadProgressionLibrary().slice(PROGRESSION_PRESETS.length)).toEqual([entry]);
+  localStorage.clear();
+});

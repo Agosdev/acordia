@@ -1,11 +1,11 @@
-import type { ProgressionMode } from "../audio/progressionPlayer";
+import { readLocal } from "./localStorage";
 import type { Instrument } from "../audio/regions";
 import type { Root } from "../music/chords";
 import { loadChordLanguage, loadNotation, type ChordLanguage, type NotationMode } from "../music/notation";
-import { BUILT_IN_PROGRESSIONS, loadProgressionLibrary, type ParsedChord, type SavedProgression } from "../music/progressions";
+import { BUILT_IN_PROGRESSIONS, loadProgressionLibrary, type ParsedChord, type ProgressionSettings, type SavedProgression } from "../music/progressions";
 import { reduceHistory, type History, type HistoryAction } from "./history";
 
-export interface Project {
+export interface Project extends ProgressionSettings {
   root: Root;
   type: string;
   instrument: Instrument;
@@ -13,17 +13,19 @@ export interface Project {
   notation: NotationMode;
   chordLang: ChordLanguage;
   library: SavedProgression[];
-  savedProgressions: SavedProgression[];
   selectedProgressionId: string;
-  bpm: number;
-  playMode: ProgressionMode;
-  repeat: boolean;
 }
 
 export function loadProject(): Project {
-  const bpm = Number(localStorage.getItem("acordia-progression-bpm"));
-  const library = loadProgressionLibrary();
-  const savedId = localStorage.getItem("acordia-progression-selected") ?? "rock";
+  const bpm = Number(readLocal("acordia-progression-bpm"));
+  const settings = {
+    bpm: Number.isInteger(bpm) && bpm >= 30 && bpm <= 300 ? bpm : 100,
+    playMode: readLocal("acordia-progression-mode") === "arpeggio" ? "arpeggio" : "chords",
+    repeat: false,
+  } satisfies Pick<Project, "bpm" | "playMode" | "repeat">;
+  const library = loadProgressionLibrary().map((entry, index) =>
+    index < BUILT_IN_PROGRESSIONS.length || entry.settings ? entry : { ...entry, settings });
+  const savedId = readLocal("acordia-progression-selected") ?? "rock";
   return {
     root: "C",
     type: "major",
@@ -32,11 +34,8 @@ export function loadProject(): Project {
     notation: loadNotation(),
     chordLang: loadChordLanguage(),
     library,
-    savedProgressions: library.slice(BUILT_IN_PROGRESSIONS.length),
     selectedProgressionId: library.find((entry) => entry.id === savedId)?.id ?? library[0]?.id ?? "",
-    bpm: bpm >= 30 && bpm <= 300 ? bpm : 100,
-    playMode: localStorage.getItem("acordia-progression-mode") === "arpeggio" ? "arpeggio" : "chords",
-    repeat: false,
+    ...settings,
   };
 }
 
@@ -52,12 +51,14 @@ export function sameChords(a: ParsedChord[] | undefined, b: ParsedChord[] | unde
 function sameProject(a: Project, b: Project): boolean {
   return a.root === b.root && a.type === b.type && a.instrument === b.instrument
     && a.guideMode === b.guideMode && a.notation === b.notation && a.chordLang === b.chordLang
-    && a.savedProgressions === b.savedProgressions
     && a.selectedProgressionId === b.selectedProgressionId
     && a.bpm === b.bpm && a.playMode === b.playMode && a.repeat === b.repeat
     && (a.library === b.library || (a.library.length === b.library.length && a.library.every((entry, index) => {
       const other = b.library[index];
-      return entry === other || (entry.id === other.id && entry.name === other.name && sameChords(entry.chords, other.chords));
+      return entry === other || (entry.id === other.id && entry.name === other.name && sameChords(entry.chords, other.chords)
+        && entry.settings?.bpm === other.settings?.bpm
+        && entry.settings?.playMode === other.settings?.playMode
+        && entry.settings?.repeat === other.settings?.repeat);
     })));
 }
 

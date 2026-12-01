@@ -92,8 +92,6 @@ test("filters inside one accessible picker and protects the built-in options", a
   await page.getByRole("button", { name: /^3\. A/ }).click();
   await page.getByLabel("Tónica").selectOption("E");
   await expect(page.getByRole("heading", { level: 2 })).toHaveText("E (Mi) menor");
-  await expect(page.getByRole("button", { name: "Eliminar progresión" })).toHaveCount(0);
-  await page.getByRole("button", { name: "Guardar progresión" }).click();
   await expect(trigger).toHaveAccessibleName(/Pop · copia/);
   await expect(page.getByRole("button", { name: "Eliminar progresión" })).toBeVisible();
   await page.reload();
@@ -110,13 +108,15 @@ test.describe("Android touch viewport in Chrome", () => {
   const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = devices["Pixel 7"];
   test.use({ viewport, userAgent, deviceScaleFactor, isMobile, hasTouch });
 
-  test("creates, explicitly saves, restores and deletes a personal progression", async ({ page }) => {
+  test("automatically saves, restores and deletes a personal progression", async ({ page }) => {
     await page.goto("/");
     await page.getByRole("button", { name: "PROGRESIONES", exact: true }).tap();
     await page.getByRole("button", { name: "Nueva progresión" }).tap();
     await expect(page.getByTestId("progression-count")).toHaveText("Progresión: Acorde 0 de 0");
-    await expect(page.getByRole("button", { name: "Guardar progresión" })).toBeDisabled();
-    await expect(page.getByRole("button", { name: "Eliminar progresión" })).toHaveCount(0);
+    await page.reload();
+    await page.getByRole("button", { name: "PROGRESIONES", exact: true }).tap();
+    await expect(page.getByTestId("progression-count")).toHaveText("Progresión: Acorde 0 de 0");
+    await expect(page.getByRole("button", { name: "Eliminar progresión" })).toBeVisible();
     await page.getByLabel("Nombre", { exact: true }).fill("Ensáyo");
     await page.getByRole("button", { name: "Agregar acorde" }).tap();
     await page.getByLabel("Inversión").selectOption("1");
@@ -126,12 +126,18 @@ test.describe("Android touch viewport in Chrome", () => {
     await page.getByLabel("Especie").selectOption("7");
     await page.getByLabel("Posición del acorde").selectOption("0");
     await expect(page.getByTestId("progression-count")).toHaveText("Progresión: Acorde 1 de 2");
+    await page.reload();
+    await page.getByRole("button", { name: "PROGRESIONES", exact: true }).tap();
+    await expect(page.getByRole("button", { name: /^1\. B/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^2\. C/ })).toBeVisible();
     await page.getByRole("button", { name: "Eliminar acorde" }).tap();
     await expect(page.getByRole("heading", { level: 2 })).toHaveText("C (Do) mayor / E (Mi)");
     await page.getByLabel("BPM", { exact: true }).fill("120");
     await page.getByLabel("Modo", { exact: true }).selectOption("arpeggio");
-    await page.getByRole("button", { name: "Guardar progresión" }).tap();
-    await page.getByLabel("Nombre", { exact: true }).fill("Cambio temporal");
+    await page.getByLabel("Repetir progresión").check();
+    await selectProgression(page, /^Rock/);
+    await expect(page.getByLabel("BPM", { exact: true })).toHaveValue("100");
+    await selectProgression(page, /^Ensáyo/);
     await page.reload();
     await page.getByRole("button", { name: "PROGRESIONES", exact: true }).tap();
     await expect(page.getByLabel("Nombre", { exact: true })).toHaveValue("Ensáyo");
@@ -139,7 +145,7 @@ test.describe("Android touch viewport in Chrome", () => {
     await expect(page.getByLabel("Registro")).toHaveValue("-1");
     await expect(page.getByLabel("Modo", { exact: true })).toHaveValue("arpeggio");
     await expect(page.getByLabel("BPM", { exact: true })).toHaveValue("120");
-    await expect(page.getByLabel("Repetir progresión")).not.toBeChecked();
+    await expect(page.getByLabel("Repetir progresión")).toBeChecked();
     await page.getByRole("button", { name: "Reproducir progresión" }).tap();
     await expect(page.getByRole("img").locator('[data-playing-midi="52"]')).toBeVisible();
     const pause = page.getByRole("button", { name: "Pausar", exact: true });
@@ -163,6 +169,12 @@ test.describe("Android touch viewport in Chrome", () => {
     page.once("dialog", (dialog) => dialog.accept());
     await remove.tap();
     await expect(remove).toHaveCount(0);
+    await page.keyboard.press("Control+z");
+    await expect(remove).toBeVisible();
+    await page.keyboard.press("Control+y");
+    await expect(remove).toHaveCount(0);
+    await page.reload();
+    await page.getByRole("button", { name: "PROGRESIONES", exact: true }).tap();
     await page.getByRole("button", { name: /^Progresión:/ }).tap();
     await expect(page.getByRole("listbox").getByRole("option", { name: "Ensáyo" })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
@@ -213,3 +225,40 @@ for (const [label, viewport] of Object.entries({ desktop: { width: 1280, height:
     }
   });
 }
+
+test("keeps editing available when progression storage is blocked or full", async ({ page }) => {
+  await page.addInitScript(() => {
+    Storage.prototype.getItem = () => { throw new DOMException("Blocked", "SecurityError"); };
+    Storage.prototype.setItem = () => { throw new DOMException("Full", "QuotaExceededError"); };
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "PROGRESIONES", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText("E (Mi) menor");
+  await page.getByRole("button", { name: "Nueva progresión" }).click();
+  await expect(page.getByRole("status")).toHaveText(/No se pudieron guardar/);
+  await page.getByRole("button", { name: "Agregar acorde" }).click();
+  await expect(page.getByRole("heading", { level: 2 })).toHaveText("C (Do) mayor");
+});
+
+test("handles a quota error, then saves the latest edit when storage becomes available", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem;
+    let failed = false;
+    Storage.prototype.setItem = function (key, value) {
+      if (!failed && key === "acordia-saved-progressions") {
+        failed = true;
+        throw new DOMException("Full", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    };
+  });
+  await page.getByRole("button", { name: "PROGRESIONES", exact: true }).click();
+  await page.getByRole("button", { name: "Nueva progresión" }).click();
+  await expect(page.getByRole("status")).toHaveText(/No se pudieron guardar/);
+  await page.getByLabel("Nombre", { exact: true }).fill("Recuperada");
+  await expect(page.getByText(/No se pudieron guardar/)).toHaveCount(0);
+  await page.reload();
+  await page.getByRole("button", { name: "PROGRESIONES", exact: true }).click();
+  await expect(page.getByLabel("Nombre", { exact: true })).toHaveValue("Recuperada");
+});

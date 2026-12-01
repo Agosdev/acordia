@@ -26,10 +26,13 @@ import {
   progressionChordToken,
   progressionVoicing,
   type ParsedChord,
+  type ProgressionSettings,
+  type SavedProgression,
 } from "./music/progressions";
 
 import { createHistory, type HistoryAction } from "./editor/history";
 import { loadProject, projectHistory, sameChords, type Project } from "./editor/project";
+import { writeLocal } from "./editor/localStorage";
 import { historyShortcut } from "./editor/shortcuts";
 
 const emptyChords: ParsedChord[] = [];
@@ -41,7 +44,7 @@ export default function App() {
 
   const [history, dispatch] = useReducer(projectHistory, undefined, () => createHistory(loadProject()));
   const project = history.present;
-  const { root, type, instrument, guideMode, notation, chordLang, library, savedProgressions, selectedProgressionId, bpm, playMode, repeat } = project;
+  const { root, type, instrument, guideMode, notation, chordLang, library, selectedProgressionId } = project;
   const t = uiText(chordLang);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
   const [selection, setSelection] = useState({ revision: history, index: 0 });
@@ -54,45 +57,54 @@ export default function App() {
   const [playing, setPlaying] = useState<{ index: number; note: number | null } | null>(null);
   const [player] = useState(() => new ProgressionPlayer(setStatus, setPlaying, setPlaybackError));
 
+  const [storageError, setStorageError] = useState(false);
+  const savedLibrary = useRef(library);
+  const savedSelection = useRef(selectedProgressionId);
+
   useEffect(() => () => player.stop(), [player]);
   useEffect(() => {
-    localStorage.setItem("acordia-notation", notation);
+    writeLocal("acordia-notation", notation);
   }, [notation]);
   useEffect(() => {
-    localStorage.setItem("acordia-chord-lang", chordLang);
+    writeLocal("acordia-chord-lang", chordLang);
     document.documentElement.lang = chordLang;
   }, [chordLang]);
   useEffect(() => {
-    localStorage.setItem(SAVED_PROGRESSION_KEY, JSON.stringify(savedProgressions));
-  }, [savedProgressions]);
+    writeLocal("acordia-progression-bpm", String(project.bpm));
+    writeLocal("acordia-progression-mode", project.playMode);
+  }, [project.bpm, project.playMode]);
+
   useEffect(() => {
-    localStorage.setItem("acordia-progression-bpm", String(bpm));
-    localStorage.setItem("acordia-progression-mode", playMode);
-  }, [bpm, playMode]);
+    let saved = true;
+    if (library !== savedLibrary.current) {
+      saved = writeLocal(SAVED_PROGRESSION_KEY, JSON.stringify(library.slice(BUILT_IN_PROGRESSIONS.length)));
+      if (saved) savedLibrary.current = library;
+    }
+    if (saved && selectedProgressionId !== savedSelection.current) {
+      saved = writeLocal("acordia-progression-selected", selectedProgressionId);
+      if (saved) savedSelection.current = selectedProgressionId;
+    }
+    setStorageError(!saved);
+  }, [library, selectedProgressionId]);
 
   const progression = useMemo(() => library.find((entry) => entry.id === selectedProgressionId), [library, selectedProgressionId]);
   const progressionChords = progression?.chords ?? emptyChords;
   const template = BUILT_IN_PROGRESSIONS.find(({ id }) => id === progression?.id);
-  const saved = savedProgressions.find(({ id }) => id === progression?.id);
+  const { bpm, playMode, repeat } = progression?.settings ?? project;
   const shownName = progression && template?.name === progression.name
     ? progressionName(progression.id, progression.name, chordLang) : progression?.name ?? "";
   const progressionIndex = Math.min(selection.index, Math.max(0, progressionChords.length - 1));
-  const previousAudio = useRef({ project, progression, appMode });
+  const previousAudio = useRef({ project, progression, bpm, playMode, repeat });
   useLayoutEffect(() => {
     const previous = previousAudio.current;
-    previousAudio.current = { project, progression, appMode };
-    if (previous.project.instrument !== instrument || previous.project.playMode !== playMode
+    previousAudio.current = { project, progression, bpm, playMode, repeat };
+    if (previous.project.instrument !== instrument || previous.playMode !== playMode
       || (appMode === "chord" && (previous.project.root !== root || previous.project.type !== type))
       || (appMode === "progression" && (previous.progression?.id !== progression?.id
         || previous.progression?.chords !== progression?.chords))) player.stop();
-    if (previous.project.bpm !== bpm) player.setTempo(bpm);
-    if (previous.project.repeat !== repeat) player.setRepeat(repeat);
+    if (previous.bpm !== bpm) player.setTempo(bpm);
+    if (previous.repeat !== repeat) player.setRepeat(repeat);
   }, [project, progression, appMode, instrument, playMode, root, type, bpm, repeat, player]);
-
-  useEffect(() => {
-    const persisted = template ?? saved;
-    if (persisted) localStorage.setItem("acordia-progression-selected", persisted.id);
-  }, [template, saved]);
 
   const applyHistory = useCallback((action: "undo" | "redo") => {
     setBpmDraft(null);
@@ -128,19 +140,11 @@ export default function App() {
   const endGroup = () => { editGroup.current = undefined; };
   const editedChord = progressionChords[progressionIndex];
   const inversionOptions = useMemo(() => editedChord ? chordMidi(editedChord.root, editedChord.type) : [], [editedChord]);
-  const progressionOptions = useMemo(() => {
-    const savedById = new Map(savedProgressions.map((entry) => [entry.id, entry]));
-    return library.filter(({ id }) => id === selectedProgressionId || savedById.has(id)
-      || BUILT_IN_PROGRESSIONS.some((entry) => entry.id === id)).map((entry) => {
-      const original = BUILT_IN_PROGRESSIONS.find(({ id }) => id === entry.id);
-      const persisted = savedById.get(entry.id);
-      const preset = PROGRESSION_PRESETS.find(({ id }) => id === entry.id);
-      const name = original
-        ? progressionName(entry.id, original.name, chordLang)
-        : persisted?.name ?? (entry.name.trim() || t.newProgression);
-      return { id: entry.id, name, description: preset?.description ?? (!original && !persisted ? t.draft : undefined) };
-    });
-  }, [library, savedProgressions, selectedProgressionId, chordLang, t]);
+  const progressionOptions = useMemo(() => library.map((entry) => {
+    const preset = PROGRESSION_PRESETS.find(({ id }) => id === entry.id);
+    const name = preset ? progressionName(entry.id, entry.name, chordLang) : entry.name.trim() || t.newProgression;
+    return { id: entry.id, name, description: preset?.description };
+  }), [library, chordLang, t]);
   const visibleIndex = playing?.index ?? progressionIndex;
   const activeChord = appMode === "progression" ? progressionChords[visibleIndex] : undefined;
   const activeRoot = activeChord?.root ?? root;
@@ -164,19 +168,47 @@ export default function App() {
   };
 
   function selectProgression(id: string) {
+    setBpmDraft(null);
     setPlaybackError(null);
     edit((state) => ({ ...state, selectedProgressionId: id }),
       { location: { before: here(), after: { id, index: 0 } } });
   }
 
-  function updateChords(chords: ParsedChord[], index: number) {
+  function updateProgression(changes: Partial<Pick<SavedProgression, "name" | "chords">>, index: number, group?: symbol) {
     if (!progression) return;
-    setPlaybackError(null);
-    const location = { before: here(), after: { id: progression.id, index } };
+    const id = template ? newProgressionId() : progression.id;
+    const entry = {
+      ...progression,
+      id,
+      name: template ? t.savedName(shownName) : progression.name,
+      settings: { bpm, playMode, repeat },
+      ...changes,
+    };
     edit((state) => ({
       ...state,
-      library: state.library.map((entry) => entry.id === progression.id ? { ...entry, chords } : entry),
-    }), { location });
+      selectedProgressionId: id,
+      library: template ? [...state.library, entry] : state.library.map((item) => item.id === id ? entry : item),
+    }), { group, location: { before: here(), after: { id, index } } });
+  }
+
+  function updateChords(chords: ParsedChord[], index: number) {
+    if (sameChords(chords, progression?.chords)) return;
+    setPlaybackError(null);
+    updateProgression({ chords }, index);
+  }
+
+  function setProgressionSetting<K extends keyof ProgressionSettings>(key: K, value: ProgressionSettings[K], group?: symbol) {
+    if (!progression || template) {
+      edit((state) => ({ ...state, [key]: value }), { group });
+      return;
+    }
+    const settings = { bpm, playMode, repeat };
+    if (settings[key] === value) return;
+    edit((state) => ({
+      ...state,
+      library: state.library.map((entry) => entry.id === progression.id
+        ? { ...entry, settings: { ...settings, ...entry.settings, [key]: value } } : entry),
+    }), { group });
   }
 
   function editChord(chord: ParsedChord) {
@@ -200,30 +232,16 @@ export default function App() {
     const id = newProgressionId();
     edit((state) => ({
       ...state, selectedProgressionId: id,
-      library: [...state.library, { id, name: "", chords: [] }],
+      library: [...state.library, { id, name: "", chords: [], settings: { bpm, playMode, repeat } }],
     }), { location: { before: here(), after: { id, index: 0 } } });
   }
 
-  function saveProgression() {
-    if (!progression || !progression.chords.length || !shownName.trim()) return;
-    const id = template ? newProgressionId() : progression.id;
-    const name = template && template.name === progression.name ? t.savedName(shownName) : shownName.trim();
-    const entry = { ...progression, id, name };
-    edit((state) => ({
-      ...state, selectedProgressionId: id,
-      library: template ? [...state.library, entry] : state.library.map((item) => item.id === id ? entry : item),
-      savedProgressions: saved ? state.savedProgressions.map((item) => item.id === id ? entry : item)
-        : [...state.savedProgressions, entry],
-    }), { location: { before: here(), after: { id, index: progressionIndex } } });
-  }
-
   function deleteProgression() {
-    if (!saved || !window.confirm(t.confirmDelete(saved.name))) return;
+    if (!progression || template || !window.confirm(t.confirmDelete(shownName || t.newProgression))) return;
     const id = BUILT_IN_PROGRESSIONS[0].id;
     edit((state) => ({
       ...state, selectedProgressionId: id,
-      library: state.library.filter((item) => item.id !== saved.id),
-      savedProgressions: state.savedProgressions.filter((item) => item.id !== saved.id),
+      library: state.library.filter((item) => item.id !== progression.id),
     }), { location: { before: here(), after: { id, index: 0 } } });
   }
 
@@ -398,17 +416,15 @@ export default function App() {
               <label className="progression-field">{t.name}
                 <input type="text" value={shownName} onFocus={beginGroup} onBlur={endGroup} onChange={(e) => {
                   const name = e.target.value;
-                  edit((state) => ({ ...state, library: state.library.map((entry) =>
-                    entry.id === progression.id ? { ...entry, name } : entry) }),
-                    { group: editGroup.current, location: { before: here(), after: here() } });
+                  if (name !== shownName) updateProgression({ name }, progressionIndex, editGroup.current);
                 }} />
               </label>
-              <button disabled={!shownName.trim() || !progressionChords.length
-                || Boolean(saved && saved.name === shownName.trim() && sameChords(saved.chords, progressionChords))}
-                onClick={saveProgression}>{t.save}</button>
-              {saved && <button onClick={deleteProgression}>{t.delete}</button>}
+              {template
+                ? <button onClick={() => updateProgression({}, progressionIndex)}>{t.save}</button>
+                : <button onClick={deleteProgression}>{t.delete}</button>}
             </div>
           )}
+          {storageError && <small className="progression-storage-error" role="status">{t.progressionStorageError}</small>}
           {sequence.length > 0 && (
             <div ref={strip} className="progression-sequence" role="group" aria-label={t.sequence}>{sequence}</div>
           )}
@@ -459,12 +475,12 @@ export default function App() {
                   const value = e.target.valueAsNumber;
                   const valid = Number.isInteger(value) && value >= 30 && value <= 300;
                   setBpmDraft({ text: e.target.value, value: valid ? value : bpm });
-                  if (valid) setting("bpm", value, editGroup.current);
+                  if (valid) setProgressionSetting("bpm", value, editGroup.current);
                 }} />
             </label>
             <label className="progression-field">{t.mode}
               <select aria-label={t.mode} value={playMode} onChange={(e) => {
-                setting("playMode", e.target.value as ProgressionMode);
+                setProgressionSetting("playMode", e.target.value as ProgressionMode);
               }}>
                 <option value="chords">{t.chords}</option>
                 <option value="arpeggio">{t.arpeggio}</option>
@@ -472,7 +488,7 @@ export default function App() {
             </label>
             <label className="progression-field">
               <input type="checkbox" checked={repeat} onChange={(e) => {
-                setting("repeat", e.target.checked);
+                setProgressionSetting("repeat", e.target.checked);
               }} />
               {t.repeat}
             </label>

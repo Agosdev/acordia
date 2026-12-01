@@ -1,3 +1,5 @@
+import { readLocal } from "../editor/localStorage";
+import type { ProgressionMode } from "../audio/progressionPlayer";
 import { type Root, ROOTS, CHORD_TYPES, chordMidi } from "./chords";
 import { Note } from "tonal";
 import { VOICINGS, guitarVoicingKey, voicingPitches } from "./guitar";
@@ -150,10 +152,17 @@ export function progressionVoicing(chord: ParsedChord, instrument: Instrument) {
   return { pitches, frets };
 }
 
+export interface ProgressionSettings {
+  bpm: number;
+  playMode: ProgressionMode;
+  repeat: boolean;
+}
+
 export interface SavedProgression {
   id: string;
   name: string;
   chords: ParsedChord[];
+  settings?: ProgressionSettings;
 }
 
 export const SAVED_PROGRESSION_KEY = "acordia-saved-progressions";
@@ -163,35 +172,55 @@ export const BUILT_IN_PROGRESSIONS: readonly SavedProgression[] = [
   })),
 ];
 
-function validProgression(entry: SavedProgression): boolean {
-  return typeof entry?.id === "string" && typeof entry.name === "string" && Array.isArray(entry.chords)
-    && entry.chords.every((chord) => ROOTS.includes(chord?.root)
-      && CHORD_TYPES.some((type) => type === chord.type)
-      && (chord.inversion === undefined || (Number.isInteger(chord.inversion)
-        && chord.inversion >= 0 && chord.inversion < chordMidi(chord.root, chord.type).length))
-      && (chord.octaveShift === undefined || [-1, 0, 1].includes(chord.octaveShift)));
+function decodeProgression(value: unknown): SavedProgression | undefined {
+  if (!value || typeof value !== "object") return;
+  const { id, name, chords, settings } = value as Partial<SavedProgression>;
+  if (typeof id !== "string" || !id.trim() || typeof name !== "string" || !Array.isArray(chords)) return;
+  const decoded: ParsedChord[] = [];
+  for (const chord of chords) {
+    if (!ROOTS.includes(chord?.root) || !CHORD_TYPES.some((type) => type === chord.type)) return;
+    const { root, type, raw, inversion, octaveShift } = chord;
+    if (inversion !== undefined && (!Number.isInteger(inversion) || inversion < 0
+      || inversion >= chordMidi(root, type).length)) return;
+    if (octaveShift !== undefined && ![-1, 0, 1].includes(octaveShift)) return;
+    const musicalChord = { root, type, inversion, octaveShift };
+    decoded.push({ ...musicalChord, raw: typeof raw === "string" ? raw : progressionChordToken({ ...musicalChord, raw: "" }) });
+  }
+  const entry: SavedProgression = { id, name, chords: decoded };
+  if (settings && Number.isInteger(settings.bpm) && settings.bpm >= 30 && settings.bpm <= 300
+    && (settings.playMode === "chords" || settings.playMode === "arpeggio") && typeof settings.repeat === "boolean") {
+    entry.settings = { bpm: settings.bpm, playMode: settings.playMode, repeat: settings.repeat };
+  }
+  return entry;
+}
+
+function decodeProgressions(source: string | null): SavedProgression[] | undefined {
+  if (source === null) return;
+  try {
+    const parsed: unknown = JSON.parse(source);
+    if (!Array.isArray(parsed)) return;
+    const entries = new Map<string, SavedProgression>();
+    for (const value of parsed) {
+      const entry = decodeProgression(value);
+      if (entry && !entries.has(entry.id)) entries.set(entry.id, entry);
+    }
+    return [...entries.values()];
+  } catch {
+    // Leave unreadable data in storage until the user edits the library.
+  }
 }
 
 export function loadProgressionLibrary(): SavedProgression[] {
-  const saved = localStorage.getItem(SAVED_PROGRESSION_KEY);
-  const source = saved ?? localStorage.getItem("acordia-progressions");
-  let entries: SavedProgression[] = [];
-  if (source) {
-    try {
-      const parsed: unknown = JSON.parse(source);
-      if (Array.isArray(parsed)) entries = parsed.filter(validProgression);
-    } catch {
-      // The built-in catalog is always available.
-    }
-  }
+  const saved = decodeProgressions(readLocal(SAVED_PROGRESSION_KEY));
+  const entries = saved ?? decodeProgressions(readLocal("acordia-progressions")) ?? [];
 
   const usedIds = new Set([...BUILT_IN_PROGRESSIONS, ...entries].map(({ id }) => id));
   const owned = entries.flatMap((entry) => {
     const preset = BUILT_IN_PROGRESSIONS.find(({ id }) => id === entry.id);
     // Preserve an edited legacy text slot as a saved copy while retiring the default slot.
-    const legacyCustom = saved === null && entry.id === "custom";
+    const legacyCustom = !saved && entry.id === "custom";
     if (!preset && !legacyCustom) return [entry];
-    if (saved !== null) return [];
+    if (saved) return [];
     const original = preset ?? { name: "Personalizada", chords: BUILT_IN_PROGRESSIONS[0].chords };
     const names = legacyCustom ? [original.name, "Personalizada (escribir...)"] : [original.name];
     if (names.includes(entry.name) && original.chords.map(progressionChordToken).join("|")

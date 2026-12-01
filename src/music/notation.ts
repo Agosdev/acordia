@@ -1,3 +1,5 @@
+import { readLocal } from "../editor/localStorage";
+
 export type NotationMode = "american" | "latin" | "both";
 export type ChordLanguage = "es" | "en";
 
@@ -57,11 +59,11 @@ export function formatChordTitle(
 }
 
 export function loadNotation(): NotationMode {
-  const v = localStorage.getItem("acordia-notation");
+  const v = readLocal("acordia-notation");
   return v === "american" || v === "latin" || v === "both" ? v : "both";
 }
 
 export function loadChordLanguage(): ChordLanguage {
-  const v = localStorage.getItem("acordia-chord-lang");
+  const v = readLocal("acordia-chord-lang");
   return v === "es" || v === "en" ? v : "es";
 }

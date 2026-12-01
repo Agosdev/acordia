@@ -33,8 +33,8 @@ test("restores Pop, reorders by position and undoes selection without visible hi
   await page.reload();
   await page.getByRole("button", { name: "PROGRESIONES", exact: true }).click();
   await expect(selector).toHaveAccessibleName(/Pop/);
-  await page.getByRole("button", { name: /^3\. A/ }).click();
-  await expect(title).toHaveText("A (La) menor");
+  await page.getByRole("button", { name: /^3\. E/ }).click();
+  await expect(title).toHaveText("E (Mi) menor");
 });
 
 test("keeps native text undo and groups successive tempo changes", async ({ page }) => {
